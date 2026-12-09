@@ -1,0 +1,37 @@
+{
+  "name": "timekeeper",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Time, expense and month-end billing app on Cloudflare Workers + D1",
+  "scripts": {
+    "dev": "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "wrangler dev --port 8787",
+    "dev:web": "vite",
+    "build": "tsc -b && vite build",
+    "typecheck": "tsc -b",
+    "db:migrate:local": "wrangler d1 migrations apply timekeeper-db --local",
+    "db:seed:local": "wrangler d1 execute timekeeper-db --local --file=./seed/seed.sql",
+    "db:migrate:remote": "wrangler d1 migrations apply timekeeper-db --remote",
+    "db:seed:remote": "wrangler d1 execute timekeeper-db --remote --file=./seed/seed.sql",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "dependencies": {
+    "hono": "^4.13.24",
+    "jose": "^6.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261208.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "concurrently": "^9.2.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6",
+    "wrangler": "^4.172.1"
+  }
+}

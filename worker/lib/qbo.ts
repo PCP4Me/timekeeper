@@ -1,0 +1,175 @@
+/**
+ * QuickBooks Online Accounting API client (OAuth 2.0).
+ * Tokens live in the qbo_connection table because Intuit rotates refresh tokens.
+ */
+import type { Env } from '../types';
+
+const AUTHORIZE_URL = 'https://appcenter.intuit.com/connect/oauth2';
+const TOKEN_URL = 'https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer';
+const MINOR_VERSION = '75';
+
+export interface QboConnection {
+  realm_id: string;
+  access_token: string;
+  access_expires_at: string;
+  refresh_token: string;
+  refresh_expires_at: string;
+  company_name: string | null;
+  connected_at: string;
+}
+
+export function qboConfigured(env: Env): boolean {
+  return !!(env.QBO_CLIENT_ID && env.QBO_CLIENT_SECRET);
+}
+
+function apiBase(env: Env): string {
+  return env.QBO_ENVIRONMENT === 'production'
+    ? 'https://quickbooks.api.intuit.com'
+    : 'https://sandbox-quickbooks.api.intuit.com';
+}
+
+export function redirectUri(env: Env): string {
+  return `${env.APP_URL.replace(/\/$/, '')}/api/qbo/callback`;
+}
+
+export function authorizeUrl(env: Env, state: string): string {
+  const params = new URLSearchParams({
+    client_id: env.QBO_CLIENT_ID!,
+    response_type: 'code',
+    scope: 'com.intuit.quickbooks.accounting',
+    redirect_uri: redirectUri(env),
+    state,
+  });
+  return `${AUTHORIZE_URL}?${params}`;
+}
+
+async function tokenRequest(env: Env, body: Record<string, string>) {
+  const res = await fetch(TOKEN_URL, {
+    method: 'POST',
+    headers: {
+      authorization: 'Basic ' + btoa(`${env.QBO_CLIENT_ID}:${env.QBO_CLIENT_SECRET}`),
+      'content-type': 'application/x-www-form-urlencoded',
+      accept: 'application/json',
+    },
+    body: new URLSearchParams(body),
+  });
+  if (!res.ok) throw new Error(`QuickBooks token request failed (${res.status}): ${await res.text()}`);
+  return (await res.json()) as {
+    access_token: string;
+    refresh_token: string;
+    expires_in: number;
+    x_refresh_token_expires_in: number;
+  };
+}
+
+function expiry(seconds: number): string {
+  return new Date(Date.now() + seconds * 1000).toISOString();
+}
+
+export async function exchangeCode(env: Env, code: string, realmId: string, userId: number): Promise<void> {
+  const t = await tokenRequest(env, { grant_type: 'authorization_code', code, redirect_uri: redirectUri(env) });
+  await env.DB
+    .prepare(
+      `INSERT INTO qbo_connection (id, realm_id, access_token, access_expires_at, refresh_token, refresh_expires_at, connected_by)
+       VALUES (1, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET realm_id = excluded.realm_id, access_token = excluded.access_token,
+         access_expires_at = excluded.access_expires_at, refresh_token = excluded.refresh_token,
+         refresh_expires_at = excluded.refresh_expires_at, connected_by = excluded.connected_by,
+         connected_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+    )
+    .bind(realmId, t.access_token, expiry(t.expires_in), t.refresh_token, expiry(t.x_refresh_token_expires_in), userId)
+    .run();
+  const info = await qboGet<{ CompanyInfo: { CompanyName: string } }>(env, `/companyinfo/${realmId}`);
+  await env.DB.prepare('UPDATE qbo_connection SET company_name = ? WHERE id = 1').bind(info.CompanyInfo.CompanyName).run();
+}
+
+export async function getConnection(env: Env): Promise<QboConnection | null> {
+  return env.DB.prepare('SELECT * FROM qbo_connection WHERE id = 1').first<QboConnection>();
+}
+
+async function accessToken(env: Env): Promise<{ token: string; realm: string }> {
+  const conn = await getConnection(env);
+  if (!conn) throw new Error('QuickBooks is not connected. Connect it under Admin > Settings.');
+  if (Date.parse(conn.access_expires_at) > Date.now() + 120_000) return { token: conn.access_token, realm: conn.realm_id };
+  if (Date.parse(conn.refresh_expires_at) < Date.now()) throw new Error('The QuickBooks connection expired. Reconnect it under Admin > Settings.');
+  const t = await tokenRequest(env, { grant_type: 'refresh_token', refresh_token: conn.refresh_token });
+  await env.DB
+    .prepare('UPDATE qbo_connection SET access_token = ?, access_expires_at = ?, refresh_token = ?, refresh_expires_at = ? WHERE id = 1')
+    .bind(t.access_token, expiry(t.expires_in), t.refresh_token, expiry(t.x_refresh_token_expires_in))
+    .run();
+  return { token: t.access_token, realm: conn.realm_id };
+}
+
+async function qboFetch<T>(env: Env, path: string, init: RequestInit = {}): Promise<T> {
+  const { token, realm } = await accessToken(env);
+  const sep = path.includes('?') ? '&' : '?';
+  const res = await fetch(`${apiBase(env)}/v3/company/${realm}${path}${sep}minorversion=${MINOR_VERSION}`, {
+    ...init,
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: 'application/json',
+      ...(init.body ? { 'content-type': 'application/json' } : {}),
+    },
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    let message = text;
+    try {
+      const err = JSON.parse(text) as { Fault?: { Error?: { Message: string; Detail: string }[] } };
+      message = err.Fault?.Error?.map((e) => `${e.Message}: ${e.Detail}`).join('; ') ?? text;
+    } catch {
+      // keep raw text
+    }
+    throw new Error(`QuickBooks error (${res.status}): ${message}`);
+  }
+  return JSON.parse(text) as T;
+}
+
+export function qboGet<T>(env: Env, path: string): Promise<T> {
+  return qboFetch<T>(env, path);
+}
+
+export async function qboQuery<T>(env: Env, entity: string, where = ''): Promise<T[]> {
+  const out: T[] = [];
+  for (let start = 1; ; start += 1000) {
+    const q = `select * from ${entity}${where ? ' where ' + where : ''} startposition ${start} maxresults 1000`;
+    const res = await qboFetch<{ QueryResponse: Record<string, T[] | undefined> }>(env, `/query?query=${encodeURIComponent(q)}`);
+    const page = res.QueryResponse[entity] ?? [];
+    out.push(...page);
+    if (page.length < 1000) return out;
+  }
+}
+
+export interface QboInvoiceLine {
+  DetailType: 'SalesItemLineDetail' | 'DescriptionOnly';
+  Description?: string;
+  Amount?: number;
+  SalesItemLineDetail?: {
+    ItemRef: { value: string };
+    Qty?: number;
+    UnitPrice?: number;
+    ServiceDate?: string;
+  };
+  DescriptionLineDetail?: { ServiceDate?: string };
+}
+
+export async function createInvoice(
+  env: Env,
+  customerId: string,
+  txnDate: string,
+  lines: QboInvoiceLine[],
+  memo: string,
+): Promise<{ Id: string; DocNumber?: string; TotalAmt: number }> {
+  const res = await qboFetch<{ Invoice: { Id: string; DocNumber?: string; TotalAmt: number } }>(env, '/invoice', {
+    method: 'POST',
+    body: JSON.stringify({
+      CustomerRef: { value: customerId },
+      TxnDate: txnDate,
+      Line: lines,
+      PrivateNote: memo,
+      // Leave the invoice unsent so Marc reviews and releases it in QuickBooks.
+      EmailStatus: 'NotSet',
+    }),
+  });
+  return res.Invoice;
+}

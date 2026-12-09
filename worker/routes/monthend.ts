@@ -1,0 +1,251 @@
+/** Month-end review, invoice preview, QuickBooks push and the contractor invoice check. */
+import { Hono } from 'hono';
+import type { AppEnv, Env } from '../types';
+import { requireAdmin } from '../auth';
+import { getSettings, type Settings } from '../lib/settings';
+import { audit, auditStmt } from '../lib/audit';
+import { fail, optStr, reqMonth, toInt } from '../lib/http';
+import { buildInvoices, engagementStats, type InvoiceModel } from '../lib/billing';
+import { authorizeUrl, createInvoice, exchangeCode, getConnection, qboConfigured, qboQuery, type QboInvoiceLine } from '../lib/qbo';
+import { contractorSummary } from './reports';
+import { monthRange } from '../lib/time';
+import { dollars } from '../lib/money';
+import { isMonthClosed } from '../lib/rules';
+
+export const monthEndRoutes = new Hono<AppEnv>();
+monthEndRoutes.use('/monthend/*', requireAdmin);
+
+monthEndRoutes.get('/monthend/:month', async (c) => {
+  const month = reqMonth(c.req.param('month'));
+  const settings = await getSettings(c.env.DB);
+  const [invoices, stats, closed, conn] = await Promise.all([
+    buildInvoices(c.env.DB, month),
+    engagementStats(c.env.DB, month, settings),
+    isMonthClosed(c.env.DB, month),
+    getConnection(c.env),
+  ]);
+  const overCeiling = stats.filter((s) => s.pct_of_limit !== null && s.pct_of_limit > 100);
+  return c.json({
+    month,
+    closed,
+    qbo_connected: !!conn,
+    clients: invoices.map((inv) => ({
+      key: inv.key, client_id: inv.client_id, client_name: inv.client_name, engagement_id: inv.engagement_id,
+      engagements: inv.sections.map((s) => s.engagement_name), hours: inv.hours_total, billed_hours: inv.billed_hours_total,
+      expense_cents: inv.expense_amount_cents, total_cents: inv.total_cents, warnings: inv.warnings,
+      entry_warnings: inv.sections.flatMap((s) => s.lines).filter((l) => l.warnings.length).length,
+      qbo_customer_id: inv.qbo_customer_id, pushed: inv.pushed,
+    })),
+    over_ceiling: overCeiling.map((s) => ({ client: s.client_name, engagement: s.engagement_name, pct: s.pct_of_limit })),
+  });
+});
+
+monthEndRoutes.get('/monthend/:month/invoice/:key', async (c) => {
+  const month = reqMonth(c.req.param('month'));
+  const key = c.req.param('key');
+  const clientId = toInt(key.split('-')[1], 'client');
+  const inv = (await buildInvoices(c.env.DB, month, clientId)).find((i) => i.key === key);
+  if (!inv) fail(404, 'Nothing to bill for that client this month');
+  return c.json(inv);
+});
+
+monthEndRoutes.get('/monthend/:month/contractors', async (c) => {
+  const month = reqMonth(c.req.param('month'));
+  return c.json({ month, people: await contractorSummary(c.env.DB, month) });
+});
+
+/** Erin marks a contractor's invoice as matching the logged hours. */
+monthEndRoutes.post('/monthend/:month/contractors/:userId/approve', async (c) => {
+  const actor = c.get('user');
+  const month = reqMonth(c.req.param('month'));
+  const userId = toInt(c.req.param('userId'), 'user');
+  const body = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+  const p = (await contractorSummary(c.env.DB, month)).find((x) => x.user_id === userId);
+  if (!p) fail(404, 'That person has no time or expenses this month');
+  await c.env.DB.batch([
+    c.env.DB
+      .prepare(
+        `INSERT INTO contractor_approvals (user_id, month, hours, pay_cents, expense_cents, note, approved_by) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, month) DO UPDATE SET hours = excluded.hours, pay_cents = excluded.pay_cents, expense_cents = excluded.expense_cents,
+           note = excluded.note, approved_by = excluded.approved_by, approved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+      )
+      .bind(userId, month, p.hours, p.pay_cents, p.expense_cents, optStr(body.note, 1000), actor.id),
+    auditStmt(c.env.DB, actor.id, 'approve', 'contractor_invoice', `${userId}:${month}`, null, { hours: p.hours, pay_cents: p.pay_cents }),
+  ]);
+  return c.json({ ok: true });
+});
+
+monthEndRoutes.delete('/monthend/:month/contractors/:userId/approve', async (c) => {
+  const actor = c.get('user');
+  const month = reqMonth(c.req.param('month'));
+  const userId = toInt(c.req.param('userId'), 'user');
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM contractor_approvals WHERE user_id = ? AND month = ?').bind(userId, month),
+    auditStmt(c.env.DB, actor.id, 'unapprove', 'contractor_invoice', `${userId}:${month}`, null, null),
+  ]);
+  return c.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ QuickBooks push
+
+function monthLabel(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+/** Turn an invoice model into QuickBooks lines: a header and subtotal per engagement section. */
+export function qboLines(inv: InvoiceModel, settings: Settings): QboInvoiceLine[] {
+  const defaultItem = settings.qbo_default_item_id;
+  const expenseItem = settings.qbo_expense_item_id ?? defaultItem;
+  const multi = inv.sections.length > 1;
+  const lines: QboInvoiceLine[] = [];
+  const money = (cents: number) => Math.round(cents) / 100;
+
+  for (const sec of inv.sections) {
+    const billable = sec.lines.filter((l) => l.billable && l.billed_minutes > 0);
+    if (!billable.length && !sec.expenses.length && sec.billing_model !== 'fixed_fee') continue;
+    if (multi) {
+      lines.push({ DetailType: 'DescriptionOnly', Description: `${sec.engagement_name}${sec.po_code ? ` (${sec.po_code})` : ''}`, DescriptionLineDetail: {} });
+    }
+    if (sec.billing_model === 'fixed_fee') {
+      if (!defaultItem) throw new Error('Pick a default QuickBooks item under Admin > Settings before pushing fixed-fee invoices');
+      lines.push({
+        DetailType: 'SalesItemLineDetail',
+        Description: `${sec.engagement_name}: monthly fee, ${monthLabel(inv.month)}`,
+        Amount: money(sec.monthly_fee_cents ?? 0),
+        SalesItemLineDetail: { ItemRef: { value: defaultItem }, Qty: 1, UnitPrice: money(sec.monthly_fee_cents ?? 0) },
+      });
+      for (const l of sec.lines.filter((x) => x.billable)) {
+        lines.push({
+          DetailType: 'DescriptionOnly',
+          Description: `${l.date}  ${l.person}  ${l.work_type} / ${l.task}  ${l.billed_hours.toFixed(2)} h${l.notes ? `  ${l.notes}` : ''}`.slice(0, 4000),
+          DescriptionLineDetail: { ServiceDate: l.date },
+        });
+      }
+    } else {
+      for (const l of billable) {
+        const item = l.qbo_item_id ?? defaultItem;
+        if (!item) throw new Error(`Map "${l.work_type}" to a QuickBooks item, or pick a default item under Admin > Settings`);
+        lines.push({
+          DetailType: 'SalesItemLineDetail',
+          Description: `${l.person} | ${l.work_type} / ${l.task}${l.notes ? ` | ${l.notes}` : ''}`.slice(0, 4000),
+          Amount: money(l.amount_cents),
+          SalesItemLineDetail: { ItemRef: { value: item }, Qty: l.billed_hours, UnitPrice: money(l.rate_cents), ServiceDate: l.date },
+        });
+      }
+    }
+    for (const x of sec.expenses) {
+      if (!expenseItem) throw new Error('Pick a QuickBooks item for rebillable expenses under Admin > Settings');
+      lines.push({
+        DetailType: 'SalesItemLineDetail',
+        Description: `Expense: ${x.category}, ${x.person}${x.notes ? ` | ${x.notes}` : ''}`.slice(0, 4000),
+        Amount: money(x.amount_cents),
+        SalesItemLineDetail: { ItemRef: { value: expenseItem }, Qty: 1, UnitPrice: money(x.amount_cents), ServiceDate: x.date },
+      });
+    }
+    if (multi) {
+      lines.push({
+        DetailType: 'DescriptionOnly',
+        Description: `Subtotal, ${sec.engagement_name}: ${sec.billed_hours_total.toFixed(2)} hours, ${dollars(sec.total_cents)}`,
+        DescriptionLineDetail: {},
+      });
+    }
+  }
+  return lines;
+}
+
+async function pushOne(env: Env, inv: InvoiceModel, settings: Settings, userId: number) {
+  if (inv.pushed) return { key: inv.key, status: 'skipped', message: `Already pushed as #${inv.pushed.qbo_doc_number ?? inv.pushed.qbo_invoice_id}` };
+  if (!inv.qbo_customer_id) return { key: inv.key, status: 'error', message: 'Link this client to a QuickBooks customer first' };
+  if (inv.total_cents <= 0) return { key: inv.key, status: 'skipped', message: 'Nothing billable' };
+  try {
+    const lines = qboLines(inv, settings);
+    const memo = `Timekeeper ${inv.month}${inv.engagement_id ? ` engagement ${inv.engagement_id}` : ''}`;
+    const created = await createInvoice(env, inv.qbo_customer_id, monthRange(inv.month).to, lines, memo);
+    const row = await env.DB
+      .prepare(
+        `INSERT INTO invoices (client_id, engagement_id, month, total_cents, qbo_invoice_id, qbo_doc_number, pushed_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      )
+      .bind(inv.client_id, inv.engagement_id, inv.month, inv.total_cents, created.Id, created.DocNumber ?? null, userId)
+      .first<{ id: number }>();
+    const entryIds = inv.sections.flatMap((s) => s.lines.map((l) => l.entry_id));
+    const expenseIds = inv.sections.flatMap((s) => s.expenses.map((x) => x.expense_id));
+    const stmts: D1PreparedStatement[] = [];
+    // Mark every entry on the invoice billed (and locked), in chunks to stay under SQLite's variable limit.
+    for (let i = 0; i < entryIds.length; i += 90) {
+      const chunk = entryIds.slice(i, i + 90);
+      stmts.push(env.DB.prepare(`UPDATE time_entries SET status = 'billed', invoice_id = ? WHERE id IN (${chunk.map(() => '?').join(',')})`).bind(row!.id, ...chunk));
+    }
+    for (let i = 0; i < expenseIds.length; i += 90) {
+      const chunk = expenseIds.slice(i, i + 90);
+      stmts.push(env.DB.prepare(`UPDATE expenses SET status = 'billed', invoice_id = ? WHERE id IN (${chunk.map(() => '?').join(',')})`).bind(row!.id, ...chunk));
+    }
+    stmts.push(auditStmt(env.DB, userId, 'push_invoice', 'invoice', row!.id, null, { key: inv.key, qbo_invoice_id: created.Id, doc: created.DocNumber, total_cents: inv.total_cents }));
+    await env.DB.batch(stmts);
+    return { key: inv.key, status: 'pushed', qbo_invoice_id: created.Id, doc_number: created.DocNumber ?? null, total: created.TotalAmt };
+  } catch (e) {
+    return { key: inv.key, status: 'error', message: (e as Error).message };
+  }
+}
+
+/** Push draft invoices for the month. Body: { keys?: string[] } (default: all clients). */
+monthEndRoutes.post('/monthend/:month/push', async (c) => {
+  const actor = c.get('user');
+  const month = reqMonth(c.req.param('month'));
+  if (!(await isMonthClosed(c.env.DB, month))) fail(409, `Close ${month} before pushing invoices, so nothing changes after billing.`);
+  if (!(await getConnection(c.env))) fail(409, 'Connect QuickBooks under Admin > Settings first');
+  const body = await c.req.json<{ keys?: string[] }>().catch(() => ({} as { keys?: string[] }));
+  const settings = await getSettings(c.env.DB);
+  const all = await buildInvoices(c.env.DB, month);
+  const targets = body.keys?.length ? all.filter((i) => body.keys!.includes(i.key)) : all;
+  const results = [];
+  for (const inv of targets) results.push(await pushOne(c.env, inv, settings, actor.id));
+  return c.json({ results });
+});
+
+// ------------------------------------------------------------------ QuickBooks connection & mapping
+
+monthEndRoutes.get('/qbo/connect', requireAdmin, async (c) => {
+  if (!qboConfigured(c.env)) fail(409, 'Set the QBO_CLIENT_ID and QBO_CLIENT_SECRET secrets first');
+  const state = crypto.randomUUID();
+  await c.env.DB.prepare('DELETE FROM oauth_states WHERE created_at < ?').bind(new Date(Date.now() - 3_600_000).toISOString()).run();
+  await c.env.DB.prepare('INSERT INTO oauth_states (state, user_id) VALUES (?, ?)').bind(state, c.get('user').id).run();
+  return c.redirect(authorizeUrl(c.env, state));
+});
+
+monthEndRoutes.get('/qbo/callback', requireAdmin, async (c) => {
+  const state = c.req.query('state') ?? '';
+  const code = c.req.query('code');
+  const realm = c.req.query('realmId');
+  const row = await c.env.DB.prepare('DELETE FROM oauth_states WHERE state = ? RETURNING user_id').bind(state).first<{ user_id: number }>();
+  if (!row || row.user_id !== c.get('user').id) fail(400, 'This QuickBooks sign-in link expired. Start again from Admin > Settings.');
+  if (!code || !realm) fail(400, c.req.query('error') ?? 'QuickBooks did not return an authorization code');
+  await exchangeCode(c.env, code, realm, row.user_id);
+  await audit(c.env.DB, row.user_id, 'connect', 'quickbooks', realm, null, { realm });
+  return c.redirect('/#/admin/settings?qbo=connected');
+});
+
+monthEndRoutes.delete('/qbo/connection', requireAdmin, async (c) => {
+  await c.env.DB.prepare('DELETE FROM qbo_connection WHERE id = 1').run();
+  await audit(c.env.DB, c.get('user').id, 'disconnect', 'quickbooks', null, null, null);
+  return c.json({ ok: true });
+});
+
+monthEndRoutes.get('/qbo/customers', requireAdmin, async (c) => {
+  try {
+    const rows = await qboQuery<{ Id: string; DisplayName: string; Active: boolean }>(c.env, 'Customer', 'Active = true');
+    return c.json(rows.map((r) => ({ id: r.Id, name: r.DisplayName })).sort((a, b) => a.name.localeCompare(b.name)));
+  } catch (e) {
+    fail(502, (e as Error).message);
+  }
+});
+
+monthEndRoutes.get('/qbo/items', requireAdmin, async (c) => {
+  try {
+    const rows = await qboQuery<{ Id: string; Name: string; Type: string; Active: boolean }>(c.env, 'Item', 'Active = true');
+    return c.json(rows.filter((r) => r.Type === 'Service' || r.Type === 'NonInventory').map((r) => ({ id: r.Id, name: r.Name, type: r.Type })).sort((a, b) => a.name.localeCompare(b.name)));
+  } catch (e) {
+    fail(502, (e as Error).message);
+  }
+});

@@ -1,0 +1,55 @@
+# Cloudflare configuration for Timekeeper.
+# One Worker serves the API (/api/*), runs the scheduled jobs, and serves the built
+# React app from ./dist as static assets. Cloudflare now recommends Workers static
+# assets over Pages for new full-stack apps, and only a Worker can run cron triggers.
+
+name = "timekeeper"
+main = "worker/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+# Created with: npx wrangler d1 create timekeeper-db
+# Paste the database_id that command prints.
+[[d1_databases]]
+binding = "DB"
+database_name = "timekeeper-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# Created with: npx wrangler r2 bucket create timekeeper-files
+# Holds expense receipts and the nightly database backup.
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "timekeeper-files"
+
+# Every 15 minutes. The job reads the company time zone from settings and decides what
+# is due (4:30 PM reminders, long-timer checks, margin alerts, month close, backup).
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+ENVIRONMENT = "production"
+# Your Zero Trust team domain, e.g. "pcp4me.cloudflareaccess.com"
+ACCESS_TEAM_DOMAIN = "yourteam.cloudflareaccess.com"
+# The Application Audience (AUD) tag from the Access application's Overview tab.
+ACCESS_AUD = "set-after-creating-the-access-application"
+# Comma-separated emails that become admins on first sign-in (Marc and Erin).
+BOOTSTRAP_ADMIN_EMAILS = ""
+# Public URL of the app, used in email links and the QuickBooks redirect.
+APP_URL = "https://timekeeper.example.workers.dev"
+# Mailbox that sends reminders and alerts through Microsoft Graph.
+MAIL_FROM = ""
+# "sandbox" while testing, "production" when connected to the real company file.
+QBO_ENVIRONMENT = "sandbox"
+
+# Secrets (set with `npx wrangler secret put NAME`, never committed):
+#   GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_CLIENT_SECRET
+#   QBO_CLIENT_ID, QBO_CLIENT_SECRET
+
+# Local development (`wrangler dev`) reads overrides from .dev.vars.

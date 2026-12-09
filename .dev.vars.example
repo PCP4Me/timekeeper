@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local development. Never commit .dev.vars.
+ENVIRONMENT=development
+# In development, Access is skipped and every request acts as this user.
+DEV_USER_EMAIL=admin@example.com
+BOOTSTRAP_ADMIN_EMAILS=admin@example.com
+APP_URL=http://localhost:5173

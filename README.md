@@ -1,0 +1,206 @@
+# Timekeeper
+
+Time, expense and month-end billing for a small consulting team, built on Cloudflare. One Worker serves the React front end, the JSON API and the scheduled jobs. Data lives in D1 (SQLite), receipts and nightly backups in R2. Cloudflare Access with Microsoft 365 handles sign-in.
+
+Time is logged against Client > Engagement > Work Type > Task. Each entry stores two rates, the client bill rate and the contractor pay rate. Contractors never see bill rates or anyone else's pay.
+
+## What's in it
+
+- Entry screen with a server-side start/stop timer (follows you across tabs and devices), manual entry by start/end or hours, recent combinations, and a notes box
+- My time list with today, week and month totals, plus an expenses tab with receipt upload and mileage at the company rate
+- 7-day entry window; admins unlock specific dates with a reason
+- Month close (automatic at midnight on the last day, or by hand) and reopen with a reason
+- Month-end review: per-client draft invoices with a section and subtotal per engagement, write-downs, no-charge lines, warnings (no notes, late, long timer, missing rates)
+- Push draft invoices to QuickBooks Online, which marks the entries billed and locks them
+- Contractor invoice check: hours, pay and reimbursable expenses per person, with a "matched" sign-off
+- Margin dashboard for fixed-fee engagements (cost vs. ceiling, projected month end) and budgets for hourly ones
+- Email alerts at 75/90/100% of a ceiling or budget, a pace alert, a 4:30 PM "no time logged" reminder, and a long-timer warning
+- Reports: time (grouped any way, CSV and JSON export), margin, estimating (hours per engagement and per month for a work type or task, with median and range), contractor summary
+- MinuteDock history import with a one-time task-to-work-type mapping screen
+- Audit log of every change to entries, rates, periods and settings
+
+## Directory structure
+
+```
+timekeeper/
+├── wrangler.toml              Worker, D1, R2, cron and variable configuration
+├── package.json
+├── index.html                 Vite entry
+├── vite.config.ts             Dev server proxies /api to wrangler dev
+├── migrations/
+│   └── 0001_initial.sql       D1 schema (applied with wrangler d1 migrations)
+├── seed/
+│   └── seed.sql               ABC Corp / Contract Negotiation / Redlining example data
+├── worker/                    Cloudflare Worker (Hono)
+│   ├── index.ts               Routing, error handling, scheduled() entry
+│   ├── auth.ts                Cloudflare Access JWT check + users table + roles
+│   ├── cron.ts                Month close, reminders, long timers, margin alerts, backup
+│   ├── types.ts
+│   ├── lib/
+│   │   ├── billing.ts         Invoice models and engagement cost/margin math
+│   │   ├── rates.ts           Bill rate, pay rate and rounding resolution
+│   │   ├── rules.ts           Entry window, closed months, catalog checks
+│   │   ├── qbo.ts             QuickBooks Online OAuth and API client
+│   │   ├── email.ts           Microsoft Graph sendMail with de-duplication
+│   │   ├── settings.ts, audit.ts, csv.ts, money.ts, time.ts, http.ts
+│   └── routes/
+│       ├── time.ts            Time entries and the timer
+│       ├── expenses.ts        Expenses and receipts
+│       ├── catalog.ts         Clients, engagements, work types, tasks
+│       ├── admin.ts           Me, people, pay rates, settings, unlocks, periods, audit, team, dashboard
+│       ├── reports.ts         Reports and CSV/JSON export
+│       ├── monthend.ts        Month-end review, QuickBooks push and connection
+│       └── import.ts          MinuteDock import and task mapping
+└── src/                       React + Tailwind front end
+    ├── App.tsx, state.tsx, api.ts, format.ts, types.ts
+    ├── components/            UI primitives, searchable select, entry picker
+    └── pages/                 Track, Expenses, Reports, Dashboard/Team, MonthEnd, admin/*
+```
+
+## API overview
+
+All routes are under `/api` and need a signed-in user. Admin-only routes are marked.
+
+| Area | Routes |
+|---|---|
+| Session | `GET /me` |
+| Catalog | `GET /catalog`; admin: `POST/PATCH /clients`, `/engagements`, `/work-types`, `/tasks`, `PUT /engagements/:id/work-types` |
+| Time | `GET /time`, `GET /time/summary`, `GET /time/recent-combos`, `POST /time`, `PATCH /time/:id`, `DELETE /time/:id` |
+| Timer | `GET /timer`, `POST /timer/start`, `PATCH /timer`, `POST /timer/stop`, `DELETE /timer` |
+| Expenses | `GET /expenses`, `POST /expenses` (JSON or multipart with `receipt`), `PATCH /expenses/:id`, `DELETE /expenses/:id`, `GET /expenses/:id/receipt` |
+| Reports | `GET /reports/time`, `GET /export/time.csv`; admin: `GET /export/time.json`, `/reports/margin`, `/reports/estimate`, `/reports/contractors` |
+| Admin | `/users`, `/pay-rates`, `/settings`, `/unlocks`, `/periods/:month/close`, `/periods/:month/reopen`, `/audit`, `/team`, `/dashboard`, `POST /admin/run-jobs` |
+| Month end (admin) | `GET /monthend/:month`, `GET /monthend/:month/invoice/:key`, `POST /monthend/:month/push`, `GET /monthend/:month/contractors`, `POST/DELETE /monthend/:month/contractors/:userId/approve` |
+| QuickBooks (admin) | `GET /qbo/connect`, `GET /qbo/callback`, `DELETE /qbo/connection`, `GET /qbo/customers`, `GET /qbo/items` |
+| Import (admin) | `POST /import/minutedock`, `GET/PUT /import/task-map`, `POST /import/pay-rate` |
+
+The CSV export columns are `Date, Worker, Client, Engagement, Work Type, Task, Hours, Billed Hours, Rate, Amount, Notes`. Contractors get their own rows without the money columns.
+
+## Deploying
+
+You need Node 20 or later and a Cloudflare account. Every command runs from the project folder.
+
+### 1. Install and sign in to Cloudflare
+
+```bash
+npm install
+npx wrangler login
+```
+
+### 2. Create the database and storage bucket
+
+```bash
+npx wrangler d1 create timekeeper-db
+npx wrangler r2 bucket create timekeeper-files
+```
+
+Copy the `database_id` that the first command prints into `wrangler.toml`, replacing the zeros.
+
+### 3. Create the tables
+
+```bash
+npm run db:migrate:remote
+```
+
+Optionally load the ABC Corp example data so the screens have something in them on day one. Skip this if you'd rather start empty and import MinuteDock history instead.
+
+```bash
+npm run db:seed:remote
+```
+
+### 4. Set the variables in `wrangler.toml`
+
+- `BOOTSTRAP_ADMIN_EMAILS`: Marc's and Erin's Microsoft 365 addresses, comma separated. They become admins the first time they sign in. Everyone else is added on the People screen.
+- `APP_URL`: the address people will use, such as `https://time.yourdomain.com`.
+- `MAIL_FROM`: the mailbox reminders and alerts come from.
+- `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`: filled in at step 6.
+
+### 5. Deploy
+
+```bash
+npm run deploy
+```
+
+This builds the front end into `dist/` and deploys the Worker with the cron trigger. To put it on your own domain, open the Worker in the Cloudflare dashboard, go to Settings > Domains & Routes, and add a custom domain.
+
+### 6. Turn on sign-in with Microsoft 365 (Cloudflare Access)
+
+1. In the Cloudflare dashboard open Zero Trust. Under Settings > Authentication, add a login method of type Microsoft Entra ID. Cloudflare's guide walks through registering the app in Entra and pasting its client ID, secret and tenant ID.
+2. Under Access > Applications, add a Self-hosted application for the app's domain (the custom domain, or the `workers.dev` address).
+3. Give it one policy: Action Allow, Include "Emails ending in" your company domain. Under Login methods, choose only Microsoft Entra ID.
+4. Copy the Application Audience (AUD) tag from the application's Overview tab into `ACCESS_AUD`, and your team domain (for example `pcp4me.cloudflareaccess.com`) into `ACCESS_TEAM_DOMAIN`.
+5. Deploy again with `npm run deploy`.
+
+Access decides who counts as a company account. The app's People list decides who gets in and as which role, so a company account that isn't on the list sees a "not set up yet" message.
+
+### 7. Turn on email (Microsoft Graph)
+
+1. In the Entra admin center, register an app (for example "Timekeeper mail"). Under API permissions add Microsoft Graph > Application permissions > Mail.Send and grant admin consent. Create a client secret.
+2. Restrict the app to the sending mailbox with an Exchange application access policy, so it can't send as anyone else.
+3. Store the credentials as Worker secrets:
+
+```bash
+npx wrangler secret put GRAPH_TENANT_ID
+npx wrangler secret put GRAPH_CLIENT_ID
+npx wrangler secret put GRAPH_CLIENT_SECRET
+```
+
+Until these are set, the app records each email as "skipped" and sends nothing, so it's safe to deploy first and add email later.
+
+### 8. Connect QuickBooks Online
+
+1. At developer.intuit.com, create an app with the Accounting scope. Add the redirect URI `APP_URL/api/qbo/callback` (for example `https://time.yourdomain.com/api/qbo/callback`).
+2. Store the keys:
+
+```bash
+npx wrangler secret put QBO_CLIENT_ID
+npx wrangler secret put QBO_CLIENT_SECRET
+```
+
+3. Leave `QBO_ENVIRONMENT = "sandbox"` and test against a sandbox company first. Intuit asks you to complete its production questionnaire before it issues production keys; then switch the keys, set `QBO_ENVIRONMENT = "production"` and deploy.
+4. In the app, open Admin > Settings and press Connect QuickBooks. Pick the default item for time and the item for rebilled expenses. On Admin > Clients, link each client to its QuickBooks customer. On Admin > Work types you can give a work type its own item.
+
+### 9. Import MinuteDock history
+
+In MinuteDock, download Reports > Time entries (CSV) for the full date range, then again from the Archived view. In the app open Admin > Import, upload each file, check the column matches, and import. Then assign each MinuteDock task to a work type on the same screen. Imported entries arrive billed, in closed months, with no pay rate; add past pay rates in step 4 of that screen if you want historical margin.
+
+## Local development
+
+```bash
+cp .dev.vars.example .dev.vars
+npm run db:migrate:local
+npm run db:seed:local
+npm run dev
+```
+
+Open http://localhost:5173. Locally, Access is skipped and you act as `DEV_USER_EMAIL`. To try the contractor view, add a contractor on the People screen and send requests with an `X-Dev-User: their@email` header, or change `DEV_USER_EMAIL` and restart.
+
+To trigger the scheduled jobs locally, press "Run reminders and alerts now" on Admin > Settings.
+
+## Backups and recovery
+
+D1 keeps 30 days of point-in-time history (`npx wrangler d1 time-travel restore timekeeper-db --timestamp=...`). The Worker also writes a JSON copy of every table to R2 at about 2 AM each night under `backups/`, and keeps 90 days of them.
+
+## Defaults chosen for the open questions
+
+The spec left seven questions open. The app ships with these defaults. Each one is a setting or a single value, so changing it later takes minutes.
+
+| Question | Default | Where to change it |
+|---|---|---|
+| Cutover month and MinuteDock renewal | Nothing in the code depends on it. Run one full month in both systems before cancelling. | Plan only |
+| QuickBooks item per work type, or one item | One default item for all time; a work type can have its own item if you want separate lines in QuickBooks reports | Admin > Settings, Admin > Work types |
+| Rounding limits in client contracts | New clients round each entry up to 15 minutes; imported clients bill exact minutes | Per client and per engagement |
+| Does Marc's time count as cost on fixed-fee work | Yes, at his pay rate for that client. With no rate set, his hours show as "missing pay rate" and cost is understated | Admin > Settings ("Admins' own time counts as cost"), and his pay rates on Admin > People |
+| Mileage rate | IRS 2026 business rate, 72.5 cents a mile | Admin > Settings |
+| Sending mailbox | Blank, so emails are logged and skipped until set | `MAIL_FROM` in `wrangler.toml` plus the Graph secrets |
+| Who owns the Cloudflare account and repo | Code in `PCP4Me/timekeeper`; Cloudflare account under Marc | Your call |
+
+Other defaults worth knowing:
+
+- Company time zone is Eastern. The 4:30 PM reminder, the month close and "today" all follow it.
+- An entry counts as late when it's saved more than 3 days after its work date.
+- A timer that runs past 10 hours emails its owner and is flagged at month end.
+- Alert recipients default to every admin. Thresholds are 75%, 90% and 100%. The pace alert waits until the 5th of the month.
+- Invoices can only be pushed once the month is closed. After closing, admins can still mark entries no-charge, write hours down and tidy notes from the review screen; changing hours, dates or categories needs the month reopened.
+- A fixed-fee invoice shows the fee as one line, followed by each entry's date, person, task, hours and notes as description lines with no amount.
+- A new pay rate applies to entries saved from then on. Admins can tick "re-price unbilled entries" to apply it to the current open month too.

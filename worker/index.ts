@@ -1,0 +1,68 @@
+/**
+ * Timekeeper Worker entry point.
+ * - /api/*      JSON API (Hono), every route behind Cloudflare Access + the users table
+ * - everything else is the React app, served from ./dist by the assets binding
+ * - scheduled() runs reminders, alerts, month close and backups
+ */
+import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+import type { AppEnv, Env } from './types';
+import { requireAdmin, requireUser } from './auth';
+import { adminRoutes } from './routes/admin';
+import { catalogRoutes } from './routes/catalog';
+import { timeRoutes } from './routes/time';
+import { expenseRoutes } from './routes/expenses';
+import { reportRoutes } from './routes/reports';
+import { monthEndRoutes } from './routes/monthend';
+import { importRoutes } from './routes/import';
+import { runScheduled } from './cron';
+
+const app = new Hono<AppEnv>().basePath('/api');
+
+app.get('/health', (c) => c.json({ ok: true }));
+
+app.use('*', async (c, next) => {
+  if (c.req.path === '/api/health') return next();
+  return requireUser(c, next);
+});
+
+// Basic hardening for API responses.
+app.use('*', async (c, next) => {
+  await next();
+  c.header('x-content-type-options', 'nosniff');
+  c.header('cache-control', c.res.headers.get('cache-control') ?? 'no-store');
+});
+
+app.route('/', adminRoutes);
+app.route('/', catalogRoutes);
+app.route('/', timeRoutes);
+app.route('/', expenseRoutes);
+app.route('/', reportRoutes);
+app.route('/', monthEndRoutes);
+app.route('/', importRoutes);
+
+/** Admins can run the scheduled jobs on demand (useful right after setup). */
+app.post('/admin/run-jobs', requireAdmin, async (c) => {
+  await runScheduled(c.env);
+  return c.json({ ok: true });
+});
+
+app.notFound((c) => c.json({ error: 'Not found' }, 404));
+
+app.onError((err, c) => {
+  if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
+  if (err instanceof SyntaxError) return c.json({ error: 'The request body was not valid JSON' }, 400);
+  console.error(err);
+  return c.json({ error: 'Something went wrong on our side. Try again, and tell Marc if it keeps happening.' }, 500);
+});
+
+export default {
+  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/api/')) return app.fetch(request, env, ctx);
+    return env.ASSETS.fetch(request);
+  },
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(runScheduled(env));
+  },
+} satisfies ExportedHandler<Env>;

@@ -1,0 +1,226 @@
+/** Admin: bring MinuteDock history across, then map its tasks to work types. */
+import { useMemo, useState } from 'react';
+import { api } from '../../api';
+import { useApp } from '../../state';
+import type { Catalog, User } from '../../types';
+import { Badge, Button, Card, Empty, ErrorNote, Field, Input, Select, Spinner, Table, useAction, useLoad } from '../../components/ui';
+
+/** RFC 4180 CSV parser (quoted fields, embedded commas, quotes and newlines). */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let quoted = false;
+  const src = text.replace(/^﻿/, '');
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') { field += '"'; i++; } else quoted = false;
+      } else field += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { row.push(field); field = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && src[i + 1] === '\n') i++;
+      row.push(field); field = '';
+      if (row.some((c) => c !== '')) rows.push(row);
+      row = [];
+    } else field += ch;
+  }
+  row.push(field);
+  if (row.some((c) => c !== '')) rows.push(row);
+  return rows;
+}
+
+const TARGETS = [
+  ['date', 'Date', ['date', 'entry date', 'logged at']],
+  ['user', 'User', ['user', 'user name', 'staff', 'person']],
+  ['client', 'Contact (client)', ['contact', 'contact name', 'client', 'customer']],
+  ['project', 'Project (engagement)', ['project', 'project name']],
+  ['task', 'Task', ['task', 'tasks', 'task name']],
+  ['hours', 'Hours (decimal)', ['hours', 'duration (hours)', 'duration hours', 'billable hours']],
+  ['minutes', 'Minutes', ['minutes', 'duration (minutes)', 'duration minutes', 'duration']],
+  ['notes', 'Description / notes', ['description', 'notes', 'entry description']],
+  ['rate', 'Billing rate', ['rate', 'hourly rate', 'billing rate', 'billable rate']],
+  ['billable', 'Billable flag', ['billable', 'is billable']],
+  ['external_id', 'Entry ID', ['id', 'entry id', 'time entry id']],
+] as const;
+type Target = (typeof TARGETS)[number][0];
+
+function guess(headers: string[]): Record<Target, number> {
+  const out = {} as Record<Target, number>;
+  for (const [key, , names] of TARGETS) {
+    const lower = headers.map((h) => h.trim().toLowerCase());
+    out[key] = lower.findIndex((h) => (names as readonly string[]).includes(h));
+    if (out[key] === -1) out[key] = lower.findIndex((h) => (names as readonly string[]).some((n) => h.startsWith(n)));
+  }
+  // A column that is clearly hours should not also be read as minutes.
+  if (out.minutes !== -1 && out.minutes === out.hours) out.minutes = -1;
+  return out;
+}
+
+export default function Import() {
+  const [rows, setRows] = useState<string[][] | null>(null);
+  const [fileName, setFileName] = useState('');
+  const [map, setMap] = useState<Record<Target, number> | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number; imported: number; duplicates: number; errors: { row: number; message: string }[] } | null>(null);
+  const [mapRefresh, setMapRefresh] = useState(0);
+  const { reloadCatalog } = useApp();
+  const { busy, run } = useAction();
+
+  const headers = rows?.[0] ?? [];
+  const body = rows?.slice(1) ?? [];
+
+  const onFile = async (file: File | undefined) => {
+    if (!file) return;
+    const parsed = parseCsv(await file.text());
+    setFileName(file.name);
+    setRows(parsed);
+    setMap(guess(parsed[0] ?? []));
+    setProgress(null);
+  };
+
+  const toRecord = (r: string[]) => {
+    const rec: Record<string, string> = {};
+    for (const [key] of TARGETS) if (map && map[key] >= 0) rec[key] = r[map[key]] ?? '';
+    return rec;
+  };
+
+  const doImport = () =>
+    run(async () => {
+      const total = body.length;
+      const state = { done: 0, total, imported: 0, duplicates: 0, errors: [] as { row: number; message: string }[] };
+      setProgress({ ...state });
+      for (let i = 0; i < total; i += 500) {
+        const chunk = body.slice(i, i + 500).map(toRecord);
+        const res = await api.post<{ imported: number; duplicates: number; errors: { row: number; message: string }[] }>('/import/minutedock', { rows: chunk });
+        state.done = Math.min(i + 500, total);
+        state.imported += res.imported;
+        state.duplicates += res.duplicates;
+        state.errors.push(...res.errors.map((e) => ({ row: e.row + i + 2, message: e.message })));
+        setProgress({ ...state });
+      }
+      setMapRefresh((n) => n + 1);
+      await reloadCatalog();
+    }, 'Import finished');
+
+  const ready = map && map.date >= 0 && map.user >= 0 && map.client >= 0 && (map.hours >= 0 || map.minutes >= 0);
+
+  return (
+    <div className="space-y-5">
+      <Card title="1. Export from MinuteDock">
+        <ol className="list-decimal space-y-1 pl-5 text-sm text-stone-700">
+          <li>In MinuteDock open Reports, set the date range to cover all your history, and choose Download, then Time entries (CSV).</li>
+          <li>Archived contacts and projects only export from the Archived view, so repeat for those.</li>
+          <li>Upload each file below. Running a file twice is safe; repeated rows are skipped.</li>
+        </ol>
+      </Card>
+      <Card title="2. Upload and match columns">
+        <Input type="file" accept=".csv,text/csv" onChange={(e) => onFile(e.target.files?.[0])} />
+        {rows && map && (
+          <div className="mt-4 space-y-4">
+            <p className="text-sm text-stone-600">{fileName}: {body.length.toLocaleString()} rows. Check that each field points at the right column.</p>
+            <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-4">
+              {TARGETS.map(([key, label]) => (
+                <Field key={key} label={label}>
+                  <Select value={map[key]} onChange={(e) => setMap({ ...map, [key]: Number(e.target.value) })}>
+                    <option value={-1}>(not in file)</option>
+                    {headers.map((h, i) => <option key={i} value={i}>{h}</option>)}
+                  </Select>
+                </Field>
+              ))}
+            </div>
+            <Table>
+              <thead><tr>{TARGETS.filter(([k]) => map[k] >= 0).map(([k, label]) => <th key={k}>{label}</th>)}</tr></thead>
+              <tbody>
+                {body.slice(0, 5).map((r, i) => (
+                  <tr key={i}>{TARGETS.filter(([k]) => map[k] >= 0).map(([k]) => <td key={k} className="max-w-xs truncate">{r[map[k]]}</td>)}</tr>
+                ))}
+              </tbody>
+            </Table>
+            <Button variant="primary" disabled={!ready} busy={busy} onClick={doImport}>Import {body.length.toLocaleString()} entries</Button>
+            {!ready && <p className="text-sm text-amber-700">Date, User, Contact and a duration column are required.</p>}
+          </div>
+        )}
+        {progress && (
+          <div className="mt-4 space-y-2 text-sm">
+            <div className="h-2 overflow-hidden rounded bg-stone-100"><div className="h-full bg-brand-600" style={{ width: `${(progress.done / Math.max(progress.total, 1)) * 100}%` }} /></div>
+            <p>{progress.done.toLocaleString()} of {progress.total.toLocaleString()} processed · {progress.imported.toLocaleString()} imported · {progress.duplicates.toLocaleString()} already there · {progress.errors.length} problems</p>
+            {progress.errors.length > 0 && (
+              <ul className="max-h-40 overflow-auto rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+                {progress.errors.slice(0, 200).map((e, i) => <li key={i}>Row {e.row}: {e.message}</li>)}
+              </ul>
+            )}
+          </div>
+        )}
+      </Card>
+      <TaskMapping refresh={mapRefresh} />
+      <HistoryPayRates />
+    </div>
+  );
+}
+
+function TaskMapping({ refresh }: { refresh: number }) {
+  const { reloadCatalog } = useApp();
+  const [tick, setTick] = useState(0);
+  const [rows, error, , loading] = useLoad(() => api.get<{ md_task_name: string; work_type_id: number | null; work_type_name: string | null; entries: number }[]>('/import/task-map'), [refresh, tick]);
+  const [cat] = useLoad(() => api.get<Catalog>('/catalog?all=1'), [refresh, tick]);
+  const { run } = useAction();
+  const workTypes = (cat?.work_types ?? []).filter((w) => w.name !== 'Unmapped (MinuteDock)');
+  const unmapped = rows?.filter((r) => !r.work_type_id).length ?? 0;
+  return (
+    <Card title={<>3. Assign each MinuteDock task to a work type {unmapped > 0 && <Badge tone="amber">{unmapped} to do</Badge>}</>}>
+      <p className="mb-3 text-sm text-stone-600">MinuteDock has no work types, so each task needs one here once. The estimating report groups history by these.</p>
+      <ErrorNote error={error} />
+      {loading && !rows ? <Spinner /> : !rows?.length ? <Empty>Nothing imported yet.</Empty> : (
+        <Table>
+          <thead><tr><th>MinuteDock task</th><th className="text-right!">Entries</th><th>Work type</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.md_task_name}>
+                <td>{r.md_task_name}</td>
+                <td className="tabular text-right">{r.entries.toLocaleString()}</td>
+                <td>
+                  <Select className="max-w-xs py-1" value={r.work_type_id ?? ''} onChange={(e) => e.target.value && run(async () => {
+                    await api.put('/import/task-map', { md_task_name: r.md_task_name, work_type_id: Number(e.target.value) });
+                    setTick((n) => n + 1);
+                    await reloadCatalog();
+                  }, 'Mapped')}>
+                    <option value="">Choose…</option>
+                    {workTypes.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                  </Select>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      )}
+    </Card>
+  );
+}
+
+function HistoryPayRates() {
+  const { catalog } = useApp();
+  const [users] = useLoad(() => api.get<User[]>('/users'), []);
+  const [f, setF] = useState({ user_id: '', client_id: '', from: '', to: '', rate: '' });
+  const [result, setResult] = useState<string | null>(null);
+  const { busy, run } = useAction();
+  const allClients = useMemo(() => catalog.clients, [catalog]);
+  return (
+    <Card title="4. Optional: past pay rates for margin history">
+      <p className="mb-3 text-sm text-stone-600">MinuteDock has billing rates but not what each contractor was paid. Add past pay rates here to see historical margin. Hours-based estimating works without them.</p>
+      <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <Field label="Person"><Select value={f.user_id} onChange={(e) => setF({ ...f, user_id: e.target.value })}><option value="">Choose…</option>{users?.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</Select></Field>
+        <Field label="Client"><Select value={f.client_id} onChange={(e) => setF({ ...f, client_id: e.target.value })}><option value="">Choose…</option>{allClients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
+        <Field label="From"><Input type="date" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} /></Field>
+        <Field label="To"><Input type="date" value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} /></Field>
+        <Field label="Rate ($/h)"><Input inputMode="decimal" value={f.rate} onChange={(e) => setF({ ...f, rate: e.target.value })} /></Field>
+        <div className="flex items-end">
+          <Button variant="primary" disabled={!f.user_id || !f.client_id || !f.from || !f.to || !f.rate} busy={busy}
+            onClick={() => run(async () => { const r = await api.post<{ updated: number }>('/import/pay-rate', f); setResult(`${r.updated} imported entries updated.`); })}>Apply</Button>
+        </div>
+      </div>
+      {result && <p className="mt-2 text-sm text-stone-600">{result}</p>}
+    </Card>
+  );
+}
