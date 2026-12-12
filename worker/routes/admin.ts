@@ -1,4 +1,5 @@
 /** Current user, people and pay rates, settings, unlocks, periods, audit log and the team screen. */
+import { graphConfigured } from '../lib/graph';
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { requireAdmin } from '../auth';
@@ -35,6 +36,7 @@ adminRoutes.get('/me', async (c) => {
       long_timer_hours: settings.long_timer_hours,
     },
     pay_rates: payRates,
+    calendar_enabled: graphConfigured(c.env),
   });
 });
 

@@ -7,6 +7,8 @@ name = "timekeeper"
 main = "worker/index.ts"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
+# The Access lock covers preview links too, but nobody needs them, so keep them off.
+preview_urls = false
 
 [assets]
 directory = "./dist"
@@ -36,13 +38,13 @@ crons = ["*/15 * * * *"]
 [vars]
 ENVIRONMENT = "production"
 # Your Zero Trust team domain, e.g. "pcp4me.cloudflareaccess.com"
-ACCESS_TEAM_DOMAIN = "yourteam.cloudflareaccess.com"
+ACCESS_TEAM_DOMAIN = "calm-mountain-b8db.cloudflareaccess.com"
 # The Application Audience (AUD) tag from the Access application's Overview tab.
-ACCESS_AUD = "set-after-creating-the-access-application"
+ACCESS_AUD = "5c293d2e8b67e69f64b6cbe4eb86b4bcc276a44a894afe482ca5740affc08443"
 # Comma-separated emails that become admins on first sign-in (Marc and Erin).
-BOOTSTRAP_ADMIN_EMAILS = ""
+BOOTSTRAP_ADMIN_EMAILS = "marc.malloy@sevenya.com"
 # Public URL of the app, used in email links and the QuickBooks redirect.
-APP_URL = "https://timekeeper.example.workers.dev"
+APP_URL = "https://timekeeper.marc-malloy-bd4.workers.dev"
 # Mailbox that sends reminders and alerts through Microsoft Graph.
 MAIL_FROM = ""
 # "sandbox" while testing, "production" when connected to the real company file.

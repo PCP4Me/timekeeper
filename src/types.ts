@@ -12,6 +12,7 @@ export interface Me {
   today: string;
   settings: { timezone: string; entry_window_days: number; mileage_rate_cents: number; long_timer_hours: number };
   pay_rates: { rate_cents: number; client_name: string; engagement_name: string | null }[];
+  calendar_enabled: boolean;
 }
 
 export interface Client {
@@ -140,4 +141,36 @@ export interface Expense {
   reimbursable: number;
   notes: string;
   status: 'open' | 'billed';
+}
+
+export interface CalendarSuggestion {
+  engagement_id: number;
+  work_type_id: number;
+  task_id: number;
+  client_id: number;
+  client_name: string;
+  engagement_name: string;
+  work_type_name: string;
+  task_name: string;
+  matched_by: 'series' | 'subject';
+}
+
+export interface CalendarEvent {
+  id: string;
+  series_id: string | null;
+  subject: string;
+  organizer: string | null;
+  date: string;
+  start_time: string;
+  end_time: string;
+  minutes: number;
+  show_as: string;
+  logged: { entry_id: number; minutes: number } | null;
+  suggestion: CalendarSuggestion | null;
+}
+
+export interface DayStatus {
+  date: string;
+  writable: boolean;
+  reason: string | null;
 }

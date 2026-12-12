@@ -2,6 +2,7 @@
 import { AppProvider, useApp, useRoute } from './state';
 import { ToastProvider, Spinner, cx } from './components/ui';
 import Track from './pages/Track';
+import Week from './pages/Week';
 import Reports from './pages/Reports';
 import Dashboard, { Team } from './pages/Dashboard';
 import MonthEnd from './pages/MonthEnd';
@@ -14,6 +15,7 @@ import { money } from './format';
 
 const MAIN_NAV = [
   ['/track', 'Track', false],
+  ['/week', 'Week', false],
   ['/reports', 'Reports', false],
   ['/dashboard', 'Dashboard', true],
   ['/team', 'Team', true],
@@ -32,8 +34,9 @@ function Shell() {
   const { me, isAdmin } = useApp();
   const { path } = useRoute();
   const page = (() => {
-    if (!isAdmin && path !== '/track' && path !== '/reports') return <Track />;
+    if (!isAdmin && !['/track', '/week', '/reports'].includes(path)) return <Track />;
     switch (path) {
+      case '/week': return <Week />;
       case '/reports': return <Reports />;
       case '/dashboard': return <Dashboard />;
       case '/team': return <Team />;

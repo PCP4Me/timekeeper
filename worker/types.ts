@@ -15,6 +15,9 @@ export interface Env {
   GRAPH_TENANT_ID?: string;
   GRAPH_CLIENT_ID?: string;
   GRAPH_CLIENT_SECRET?: string;
+  /** Development only: point Graph calls at a local stand-in. */
+  GRAPH_API_BASE?: string;
+  GRAPH_LOGIN_BASE?: string;
   QBO_CLIENT_ID?: string;
   QBO_CLIENT_SECRET?: string;
 }

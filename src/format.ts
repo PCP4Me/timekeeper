@@ -47,3 +47,26 @@ export function monthBounds(month: string): { from: string; to: string } {
 }
 
 export const centsToInput = (cents: number | null | undefined) => (cents === null || cents === undefined ? '' : (cents / 100).toFixed(2));
+
+/** Parse "1.5", "1:30", ".25" or "" into minutes. Returns null for blank, NaN for nonsense. */
+export function parseHours(input: string): number | null {
+  const raw = input.trim();
+  if (!raw) return null;
+  if (/^\d{1,2}:\d{2}$/.test(raw)) {
+    const [h, m] = raw.split(':').map(Number);
+    return m < 60 ? h * 60 + m : NaN;
+  }
+  if (!/^\d*\.?\d+$/.test(raw)) return NaN;
+  return Math.round(Number(raw) * 60);
+}
+
+/** Decimal hours for grid cells: 90 -> "1.5", 40 -> "0.67". */
+export function decHours(minutes: number): string {
+  return minutes ? String(Math.round((minutes / 60) * 100) / 100) : '';
+}
+
+/** Monday of the week containing date. */
+export function mondayOf(date: string): string {
+  const dow = (new Date(date + 'T00:00:00Z').getUTCDay() + 6) % 7;
+  return addDays(date, -dow);
+}

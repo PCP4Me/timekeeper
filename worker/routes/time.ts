@@ -6,7 +6,8 @@ import { assertCanWriteDate, assertValidCombo, isMonthClosed } from '../lib/rule
 import { resolveBillRate, resolvePayRate } from '../lib/rates';
 import { audit, auditStmt } from '../lib/audit';
 import { bool01, DATE_RE, fail, HHMM_RE, optInt, optStr, reqDate, toInt } from '../lib/http';
-import { daysBetween, localToday, minutesBetween, monthOf, monthRange, weekStart, zonedParts } from '../lib/time';
+import { seriesKey, subjectKey } from './calendar';
+import { addDays, daysBetween, localToday, minutesBetween, monthOf, monthRange, weekStart, zonedParts } from '../lib/time';
 
 export const timeRoutes = new Hono<AppEnv>();
 
@@ -186,6 +187,39 @@ timeRoutes.get('/time/recent-combos', async (c) => {
   return c.json(results);
 });
 
+/**
+ * Which dates in a range the viewer can write their own time on, and why not. Drives the
+ * weekly grid so locked days are read-only before anyone types into them.
+ */
+timeRoutes.get('/time/days', async (c) => {
+  const user = c.get('user');
+  const settings = await getSettings(c.env.DB);
+  const from = c.req.query('from') ?? '';
+  const to = c.req.query('to') ?? '';
+  if (!DATE_RE.test(from) || !DATE_RE.test(to) || to < from || daysBetween(from, to) > 62) fail(422, 'Give a from and to date no more than 62 days apart');
+  const today = localToday(settings.timezone);
+  const earliest = addDays(today, -settings.entry_window_days);
+  const closed = new Set(
+    (await c.env.DB.prepare("SELECT month FROM periods WHERE status = 'closed'").all<{ month: string }>()).results.map((r) => r.month),
+  );
+  const unlocked = new Set(
+    (
+      await c.env.DB.prepare('SELECT work_date FROM unlocks WHERE user_id = ? AND expires_at > ? AND work_date BETWEEN ? AND ?')
+        .bind(user.id, new Date().toISOString(), from, to)
+        .all<{ work_date: string }>()
+    ).results.map((r) => r.work_date),
+  );
+  const days: { date: string; writable: boolean; reason: string | null }[] = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    let reason: string | null = null;
+    if (closed.has(monthOf(d))) reason = `${monthOf(d)} is closed`;
+    else if (user.role !== 'admin' && d > today) reason = 'Future date';
+    else if (user.role !== 'admin' && d < earliest && !unlocked.has(d)) reason = `Older than ${settings.entry_window_days} days. Ask an admin to unlock it.`;
+    days.push({ date: d, writable: !reason, reason });
+  }
+  return c.json({ today, days });
+});
+
 // ---------------------------------------------------------------- create / update / delete
 
 timeRoutes.post('/time', async (c) => {
@@ -199,21 +233,47 @@ timeRoutes.post('/time', async (c) => {
   const taskId = toInt(body.task_id, 'task');
   const { minutes, start, end } = parseDuration(body);
   const notes = optStr(body.notes, 5000);
+  // Entries made from an Outlook meeting carry its id, so the same meeting is not logged twice.
+  const calendarEventId = typeof body.calendar_event_id === 'string' && body.calendar_event_id ? body.calendar_event_id.slice(0, 1000) : null;
 
   await assertCanWriteDate(c.env.DB, user, ownerId, workDate, settings);
   await assertValidCombo(c.env.DB, engagementId, workTypeId, taskId);
+  if (calendarEventId) {
+    if (ownerId !== user.id) fail(422, 'Meetings can only be logged to your own time');
+    const dup = await c.env.DB.prepare('SELECT 1 FROM time_entries WHERE user_id = ? AND calendar_event_id = ?').bind(ownerId, calendarEventId).first();
+    if (dup) fail(409, 'That meeting is already logged');
+  }
   const billRate = await resolveBillRate(c.env.DB, engagementId, workTypeId);
   const payRate = await resolvePayRate(c.env.DB, ownerId, engagementId);
 
   const row = await c.env.DB
     .prepare(
       `INSERT INTO time_entries (user_id, work_date, engagement_id, work_type_id, task_id, start_time, end_time, minutes, notes,
-                                 billable, bill_rate_cents, pay_rate_cents, is_late)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+                                 billable, bill_rate_cents, pay_rate_cents, is_late, calendar_event_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
     )
-    .bind(ownerId, workDate, engagementId, workTypeId, taskId, start, end, minutes, notes, bool01(body.billable, 1), billRate, payRate, isLate(workDate, settings))
+    .bind(ownerId, workDate, engagementId, workTypeId, taskId, start, end, minutes, notes, bool01(body.billable, 1), billRate, payRate,
+      isLate(workDate, settings), calendarEventId)
     .first<EntryRecord>();
-  await audit(c.env.DB, user.id, 'create', 'time_entry', row!.id, null, row);
+  await audit(c.env.DB, user.id, 'create', 'time_entry', row!.id, null, row, calendarEventId ? 'From Outlook meeting' : null);
+
+  // Remember the meeting's client and task for next time (by series, and by title for one-offs).
+  if (calendarEventId && body.remember !== false) {
+    const keys = [seriesKey(optStr(body.calendar_series_id, 1000) || null), subjectKey(optStr(body.calendar_subject, 500))].filter((k): k is string => !!k);
+    if (keys.length) {
+      await c.env.DB.batch(
+        keys.map((k) =>
+          c.env.DB
+            .prepare(
+              `INSERT INTO calendar_mappings (user_id, match_key, engagement_id, work_type_id, task_id) VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT (user_id, match_key) DO UPDATE SET engagement_id = excluded.engagement_id, work_type_id = excluded.work_type_id,
+                 task_id = excluded.task_id, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+            )
+            .bind(ownerId, k, engagementId, workTypeId, taskId),
+        ),
+      );
+    }
+  }
   return c.json(shape(row as unknown as Record<string, unknown>, user), 201);
 });
 

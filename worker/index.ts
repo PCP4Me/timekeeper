@@ -15,6 +15,7 @@ import { expenseRoutes } from './routes/expenses';
 import { reportRoutes } from './routes/reports';
 import { monthEndRoutes } from './routes/monthend';
 import { importRoutes } from './routes/import';
+import { calendarRoutes } from './routes/calendar';
 import { runScheduled } from './cron';
 
 const app = new Hono<AppEnv>().basePath('/api');
@@ -40,6 +41,7 @@ app.route('/', expenseRoutes);
 app.route('/', reportRoutes);
 app.route('/', monthEndRoutes);
 app.route('/', importRoutes);
+app.route('/', calendarRoutes);
 
 /** Admins can run the scheduled jobs on demand (useful right after setup). */
 app.post('/admin/run-jobs', requireAdmin, async (c) => {

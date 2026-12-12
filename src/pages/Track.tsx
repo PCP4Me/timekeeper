@@ -7,6 +7,7 @@ import { EntryPicker, emptyPick, pickComplete, type Pick } from '../components/E
 import { Badge, Button, Card, Checkbox, Empty, ErrorNote, Field, Input, Modal, Spinner, Stat, Textarea, cx, useAction, useLoad } from '../components/ui';
 import { addDays, clock, hm, money, niceDate } from '../format';
 import { ExpensesPanel } from './Expenses';
+import { CalendarPanel } from '../components/CalendarPanel';
 
 interface Summary { today: string; today_minutes: number; week_minutes: number; month_minutes: number; month_pay_cents: number }
 
@@ -42,7 +43,14 @@ function TimePanel() {
         <Stat label="This month" value={summary ? hm(summary.month_minutes) : '–'} />
         <Stat label="My pay this month" value={summary ? money(summary.month_pay_cents) : '–'} sub="Exact minutes × your rate" />
       </div>
-      <EntryForm onSaved={bump} />
+      {me.calendar_enabled || me.user.role === 'admin' ? (
+        <div className="grid gap-5 lg:grid-cols-3">
+          <div className="lg:col-span-2"><EntryForm onSaved={bump} /></div>
+          <CalendarPanel refresh={refresh} onLogged={bump} />
+        </div>
+      ) : (
+        <EntryForm onSaved={bump} />
+      )}
       <Card title="My time (last 30 days)">
         <ErrorNote error={listError} />
         {loading && !list ? <Spinner /> : <EntryList entries={list?.entries ?? []} onChanged={bump} />}

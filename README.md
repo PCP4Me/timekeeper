@@ -7,6 +7,8 @@ Time is logged against Client > Engagement > Work Type > Task. Each entry stores
 ## What's in it
 
 - Entry screen with a server-side start/stop timer (follows you across tabs and devices), manual entry by start/end or hours, recent combinations, and a notes box
+- Outlook meetings beside the entry form (Microsoft Graph). A meeting logs as an entry in one click, with its times filled in, and the app remembers the client and task for each recurring meeting or repeated meeting title
+- Weekly timesheet grid: a row per client / engagement / task and a column per day. Type hours into a cell to create or change an entry, clear it to delete, or open the cell to add notes or split it. Days outside the entry window or in a closed month are read-only
 - My time list with today, week and month totals, plus an expenses tab with receipt upload and mileage at the company rate
 - 7-day entry window; admins unlock specific dates with a reason
 - Month close (automatic at midnight on the last day, or by hand) and reopen with a reason
@@ -28,7 +30,8 @@ timekeeper/
 ├── index.html                 Vite entry
 ├── vite.config.ts             Dev server proxies /api to wrangler dev
 ├── migrations/
-│   └── 0001_initial.sql       D1 schema (applied with wrangler d1 migrations)
+│   ├── 0001_initial.sql       D1 schema (applied with wrangler d1 migrations)
+│   └── 0002_calendar.sql      Meeting links on entries and remembered meeting mappings
 ├── seed/
 │   └── seed.sql               ABC Corp / Contract Negotiation / Redlining example data
 ├── worker/                    Cloudflare Worker (Hono)
@@ -41,10 +44,12 @@ timekeeper/
 │   │   ├── rates.ts           Bill rate, pay rate and rounding resolution
 │   │   ├── rules.ts           Entry window, closed months, catalog checks
 │   │   ├── qbo.ts             QuickBooks Online OAuth and API client
+│   │   ├── graph.ts           Microsoft Graph app-only token
 │   │   ├── email.ts           Microsoft Graph sendMail with de-duplication
 │   │   ├── settings.ts, audit.ts, csv.ts, money.ts, time.ts, http.ts
 │   └── routes/
-│       ├── time.ts            Time entries and the timer
+│       ├── time.ts            Time entries, the timer, and writable days for the week grid
+│       ├── calendar.ts        Outlook meetings for the calendar panel
 │       ├── expenses.ts        Expenses and receipts
 │       ├── catalog.ts         Clients, engagements, work types, tasks
 │       ├── admin.ts           Me, people, pay rates, settings, unlocks, periods, audit, team, dashboard
@@ -54,7 +59,7 @@ timekeeper/
 └── src/                       React + Tailwind front end
     ├── App.tsx, state.tsx, api.ts, format.ts, types.ts
     ├── components/            UI primitives, searchable select, entry picker
-    └── pages/                 Track, Expenses, Reports, Dashboard/Team, MonthEnd, admin/*
+    └── pages/                 Track, Week, Expenses, Reports, Dashboard/Team, MonthEnd, admin/*
 ```
 
 ## API overview
@@ -65,7 +70,8 @@ All routes are under `/api` and need a signed-in user. Admin-only routes are mar
 |---|---|
 | Session | `GET /me` |
 | Catalog | `GET /catalog`; admin: `POST/PATCH /clients`, `/engagements`, `/work-types`, `/tasks`, `PUT /engagements/:id/work-types` |
-| Time | `GET /time`, `GET /time/summary`, `GET /time/recent-combos`, `POST /time`, `PATCH /time/:id`, `DELETE /time/:id` |
+| Time | `GET /time`, `GET /time/summary`, `GET /time/recent-combos`, `GET /time/days` (which dates the viewer can write), `POST /time` (optional `calendar_event_id`, `calendar_series_id`, `calendar_subject`, `remember`), `PATCH /time/:id`, `DELETE /time/:id` |
+| Calendar | `GET /calendar?date=YYYY-MM-DD` (the viewer's Outlook meetings, what was logged from each, and remembered suggestions) |
 | Timer | `GET /timer`, `POST /timer/start`, `PATCH /timer`, `POST /timer/stop`, `DELETE /timer` |
 | Expenses | `GET /expenses`, `POST /expenses` (JSON or multipart with `receipt`), `PATCH /expenses/:id`, `DELETE /expenses/:id`, `GET /expenses/:id/receipt` |
 | Reports | `GET /reports/time`, `GET /export/time.csv`; admin: `GET /export/time.json`, `/reports/margin`, `/reports/estimate`, `/reports/contractors` |
@@ -133,11 +139,15 @@ This builds the front end into `dist/` and deploys the Worker with the cron trig
 
 Access decides who counts as a company account. The app's People list decides who gets in and as which role, so a company account that isn't on the list sees a "not set up yet" message.
 
-### 7. Turn on email (Microsoft Graph)
+### 7. Turn on email and the Outlook calendar panel (Microsoft Graph)
 
-1. In the Entra admin center, register an app (for example "Timekeeper mail"). Under API permissions add Microsoft Graph > Application permissions > Mail.Send and grant admin consent. Create a client secret.
-2. Restrict the app to the sending mailbox with an Exchange application access policy, so it can't send as anyone else.
-3. Store the credentials as Worker secrets:
+One Entra app registration covers both.
+
+1. In the Entra admin center, register an app (for example "Timekeeper"), single tenant, no redirect URI.
+2. Under API permissions add Microsoft Graph > Application permissions > **Mail.Send** and **Calendars.ReadBasic**, then press "Grant admin consent". Calendars.ReadBasic reads meeting times and titles but not meeting bodies or attachments.
+3. Under Certificates & secrets, create a client secret and copy its Value.
+4. Optional hardening: limit the app to your team's mailboxes with an Exchange application access policy (or RBAC for Applications) scoped to a mail-enabled security group.
+5. Store the credentials as Worker secrets and set `MAIL_FROM` in `wrangler.toml` to the sending mailbox:
 
 ```bash
 npx wrangler secret put GRAPH_TENANT_ID
@@ -145,7 +155,7 @@ npx wrangler secret put GRAPH_CLIENT_ID
 npx wrangler secret put GRAPH_CLIENT_SECRET
 ```
 
-Until these are set, the app records each email as "skipped" and sends nothing, so it's safe to deploy first and add email later.
+Until the secrets are set, the app records each email as "skipped" and the calendar panel says Outlook isn't connected, so it's safe to deploy first and add Graph later. The calendar panel reads the mailbox that matches each person's sign-in email.
 
 ### 8. Connect QuickBooks Online
 
@@ -174,6 +184,8 @@ npm run dev
 ```
 
 Open http://localhost:5173. Locally, Access is skipped and you act as `DEV_USER_EMAIL`. To try the contractor view, add a contractor on the People screen and send requests with an `X-Dev-User: their@email` header, or change `DEV_USER_EMAIL` and restart.
+
+To try the calendar panel locally without Microsoft 365, set `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID` and `GRAPH_CLIENT_SECRET` to any values in `.dev.vars`, and point `GRAPH_API_BASE` and `GRAPH_LOGIN_BASE` at a stand-in server that answers `/{tenant}/oauth2/v2.0/token` and `/v1.0/users/{email}/calendarView`.
 
 To trigger the scheduled jobs locally, press "Run reminders and alerts now" on Admin > Settings.
 
