@@ -8,36 +8,42 @@ export interface EngagementInfo {
   client_active: number;
 }
 
-/** Bill rate: engagement + work type override, then engagement, then client. */
-export async function resolveBillRate(db: D1Database, engagementId: number, workTypeId: number): Promise<number> {
+/**
+ * Bill rate, most specific first: this person on this engagement, this person on this client
+ * (MinuteDock's model), then engagement + work type, engagement, and the client's rate.
+ */
+export async function resolveBillRate(db: D1Database, engagementId: number, workTypeId: number, userId?: number): Promise<number> {
   const row = await db
     .prepare(
-      `SELECT ewt.bill_rate_cents AS ewt_rate, e.bill_rate_cents AS eng_rate, c.bill_rate_cents AS client_rate
+      `SELECT (SELECT br.rate_cents FROM bill_rates br
+                WHERE br.user_id = ? AND br.client_id = e.client_id AND (br.engagement_id = e.id OR br.engagement_id IS NULL)
+                ORDER BY br.engagement_id IS NULL ASC LIMIT 1) AS person_rate,
+              ewt.bill_rate_cents AS ewt_rate, e.bill_rate_cents AS eng_rate, c.bill_rate_cents AS client_rate
          FROM engagements e
          JOIN clients c ON c.id = e.client_id
          LEFT JOIN engagement_work_types ewt ON ewt.engagement_id = e.id AND ewt.work_type_id = ?
         WHERE e.id = ?`,
     )
-    .bind(workTypeId, engagementId)
-    .first<{ ewt_rate: number | null; eng_rate: number | null; client_rate: number }>();
+    .bind(userId ?? -1, workTypeId, engagementId)
+    .first<{ person_rate: number | null; ewt_rate: number | null; eng_rate: number | null; client_rate: number }>();
   if (!row) return 0;
-  return row.ewt_rate ?? row.eng_rate ?? row.client_rate ?? 0;
+  return row.person_rate ?? row.ewt_rate ?? row.eng_rate ?? row.client_rate ?? 0;
 }
 
-/** Pay rate: per engagement, then per client. 0 when none is set (flagged in reports). */
+/** Pay rate: per engagement, then per client, then the person's default rate. 0 when none is set (flagged in reports). */
 export async function resolvePayRate(db: D1Database, userId: number, engagementId: number): Promise<number> {
   const row = await db
     .prepare(
-      `SELECT pr.rate_cents
-         FROM engagements e
-         JOIN pay_rates pr ON pr.user_id = ? AND pr.client_id = e.client_id
-                          AND (pr.engagement_id = e.id OR pr.engagement_id IS NULL)
-        WHERE e.id = ?
-        ORDER BY pr.engagement_id IS NULL ASC
-        LIMIT 1`,
+      `SELECT COALESCE(
+                (SELECT pr.rate_cents FROM pay_rates pr
+                  WHERE pr.user_id = u.id AND pr.client_id = e.client_id AND (pr.engagement_id = e.id OR pr.engagement_id IS NULL)
+                  ORDER BY pr.engagement_id IS NULL ASC LIMIT 1),
+                u.default_pay_rate_cents) AS rate_cents
+         FROM engagements e, users u
+        WHERE e.id = ? AND u.id = ?`,
     )
-    .bind(userId, engagementId)
-    .first<{ rate_cents: number }>();
+    .bind(engagementId, userId)
+    .first<{ rate_cents: number | null }>();
   return row?.rate_cents ?? 0;
 }
 

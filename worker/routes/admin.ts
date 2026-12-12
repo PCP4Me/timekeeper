@@ -40,7 +40,24 @@ adminRoutes.get('/me', async (c) => {
   });
 });
 
-// ------------------------------------------------------------------ users & pay rates
+// ------------------------------------------------------------------ users & rates
+
+/** Per-person reminder time; blank means the company setting. */
+function parseReminderTime(v: unknown): string | null {
+  if (v === null || v === undefined || v === '') return null;
+  const s = String(v);
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(s)) fail(422, 'Reminder time must be HH:MM');
+  return s;
+}
+
+/** Per-person reminder days as a JSON array of ISO weekdays; blank means the company setting. */
+function parseReminderDays(v: unknown): string | null {
+  if (v === null || v === undefined || v === '') return null;
+  const arr = Array.isArray(v) ? v : String(v).split(',');
+  const days = [...new Set(arr.map((d) => Number(d)))].sort();
+  if (!days.length || days.some((d) => !Number.isInteger(d) || d < 1 || d > 7)) fail(422, 'Reminder days must be weekday numbers from 1 (Monday) to 7 (Sunday)');
+  return JSON.stringify(days);
+}
 
 adminRoutes.get('/users', requireAdmin, async (c) => {
   const { results } = await c.env.DB.prepare('SELECT * FROM users ORDER BY active DESC, name').all();
@@ -54,8 +71,9 @@ adminRoutes.post('/users', requireAdmin, async (c) => {
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail(422, 'Enter a valid email address');
   const role = b.role === 'admin' ? 'admin' : 'contractor';
   const row = (await c.env.DB
-    .prepare('INSERT INTO users (email, name, role, reminders_enabled) VALUES (?, ?, ?, ?) RETURNING *')
-    .bind(email, reqStr(b.name, 'Name', 200), role, bool01(b.reminders_enabled, 1))
+    .prepare('INSERT INTO users (email, name, role, reminders_enabled, default_pay_rate_cents, reminder_time, reminder_days) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *')
+    .bind(email, reqStr(b.name, 'Name', 200), role, bool01(b.reminders_enabled, 1), dollarsToCents(b.default_pay_rate, 'Default pay rate'),
+      parseReminderTime(b.reminder_time), parseReminderDays(b.reminder_days))
     .first()
     .catch((e: Error) => fail(409, e.message.includes('UNIQUE') ? 'Someone with that email already exists' : e.message))) as { id: number };
   await audit(c.env.DB, actor.id, 'create', 'user', row.id, null, row);
@@ -74,84 +92,98 @@ adminRoutes.patch('/users/:id', requireAdmin, async (c) => {
   if (b.role !== undefined) next.role = b.role === 'admin' ? 'admin' : 'contractor';
   if (b.active !== undefined) next.active = bool01(b.active, 1);
   if (b.reminders_enabled !== undefined) next.reminders_enabled = bool01(b.reminders_enabled, 1);
+  if (b.default_pay_rate !== undefined) next.default_pay_rate_cents = dollarsToCents(b.default_pay_rate, 'Default pay rate');
+  if (b.reminder_time !== undefined) next.reminder_time = parseReminderTime(b.reminder_time);
+  if (b.reminder_days !== undefined) next.reminder_days = parseReminderDays(b.reminder_days);
   if (id === actor.id && (next.role !== 'admin' || !next.active)) fail(422, 'You cannot remove your own admin access');
   if (before.role === 'admin' && (next.role !== 'admin' || !next.active)) {
     const admins = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1").first<{ n: number }>();
     if ((admins?.n ?? 0) <= 1) fail(422, 'There must be at least one active admin');
   }
   await c.env.DB.batch([
-    c.env.DB.prepare('UPDATE users SET name = ?, email = ?, role = ?, active = ?, reminders_enabled = ? WHERE id = ?')
-      .bind(next.name, next.email, next.role, next.active, next.reminders_enabled, id),
+    c.env.DB
+      .prepare('UPDATE users SET name = ?, email = ?, role = ?, active = ?, reminders_enabled = ?, default_pay_rate_cents = ?, reminder_time = ?, reminder_days = ? WHERE id = ?')
+      .bind(next.name, next.email, next.role, next.active, next.reminders_enabled, next.default_pay_rate_cents ?? null, next.reminder_time ?? null, next.reminder_days ?? null, id),
     auditStmt(c.env.DB, actor.id, 'update', 'user', id, before, next),
   ]);
   return c.json(next);
 });
 
-adminRoutes.get('/pay-rates', requireAdmin, async (c) => {
-  const { results } = await c.env.DB
-    .prepare(
-      `SELECT pr.*, u.name AS user_name, c.name AS client_name, e.name AS engagement_name
-         FROM pay_rates pr JOIN users u ON u.id = pr.user_id JOIN clients c ON c.id = pr.client_id
-         LEFT JOIN engagements e ON e.id = pr.engagement_id
-        ORDER BY u.name, c.name, e.name`,
-    )
-    .all();
-  return c.json(results);
-});
-
-/** Create or update a pay rate. Applies to new entries; past entries keep their snapshot. */
-adminRoutes.put('/pay-rates', requireAdmin, async (c) => {
-  const actor = c.get('user');
-  const b = await c.req.json<Record<string, unknown>>();
-  const userId = toInt(b.user_id, 'person');
-  const clientId = toInt(b.client_id, 'client');
-  const engagementId = optInt(b.engagement_id, 'engagement');
-  const rate = dollarsToCents(b.rate, 'Pay rate');
-  if (rate === null) fail(422, 'Enter a pay rate');
-  const existing = await c.env.DB
-    .prepare('SELECT * FROM pay_rates WHERE user_id = ? AND client_id = ? AND engagement_id IS ?')
-    .bind(userId, clientId, engagementId)
-    .first<{ id: number }>();
-  if (existing) {
-    await c.env.DB.batch([
-      c.env.DB.prepare('UPDATE pay_rates SET rate_cents = ? WHERE id = ?').bind(rate, existing.id),
-      auditStmt(c.env.DB, actor.id, 'update', 'pay_rate', existing.id, existing, { ...existing, rate_cents: rate }),
-    ]);
-  } else {
-    const row = (await c.env.DB
-      .prepare('INSERT INTO pay_rates (user_id, client_id, engagement_id, rate_cents) VALUES (?, ?, ?, ?) RETURNING *')
-      .bind(userId, clientId, engagementId, rate)
-      .first()) as { id: number };
-    await audit(c.env.DB, actor.id, 'create', 'pay_rate', row.id, null, row);
-  }
-  // Optionally re-price open entries in open months (e.g. a rate set late).
-  if (b.apply_to_open_entries === true) {
-    const res = await c.env.DB
+/**
+ * Pay rates (what a person is paid) and bill rates (what the client is billed for that person)
+ * share one shape: per person per client, optionally narrowed to one engagement.
+ */
+function rateRoutes(path: string, table: 'pay_rates' | 'bill_rates', entryColumn: 'pay_rate_cents' | 'bill_rate_cents', label: string) {
+  const entity = table.slice(0, -1);
+  adminRoutes.get(path, requireAdmin, async (c) => {
+    const { results } = await c.env.DB
       .prepare(
-        `UPDATE time_entries SET pay_rate_cents = ?
-          WHERE user_id = ? AND status = 'open' AND source = 'app'
-            AND substr(work_date, 1, 7) NOT IN (SELECT month FROM periods WHERE status = 'closed')
-            AND engagement_id IN (SELECT id FROM engagements WHERE client_id = ? AND (? IS NULL OR id = ?))
-            ${engagementId === null ? 'AND engagement_id NOT IN (SELECT engagement_id FROM pay_rates WHERE user_id = ? AND engagement_id IS NOT NULL)' : ''}`,
+        `SELECT r.*, u.name AS user_name, c.name AS client_name, e.name AS engagement_name
+           FROM ${table} r JOIN users u ON u.id = r.user_id JOIN clients c ON c.id = r.client_id
+           LEFT JOIN engagements e ON e.id = r.engagement_id
+          ORDER BY u.name, c.name, e.name`,
       )
-      .bind(...(engagementId === null ? [rate, userId, clientId, null, null, userId] : [rate, userId, clientId, engagementId, engagementId]))
-      .run();
-    await audit(c.env.DB, actor.id, 'reprice', 'time_entry', null, null, { user_id: userId, client_id: clientId, engagement_id: engagementId, rate_cents: rate, rows: res.meta.changes });
-  }
-  return c.json({ ok: true });
-});
+      .all();
+    return c.json(results);
+  });
 
-adminRoutes.delete('/pay-rates/:id', requireAdmin, async (c) => {
-  const actor = c.get('user');
-  const id = toInt(c.req.param('id'), 'id');
-  const before = await c.env.DB.prepare('SELECT * FROM pay_rates WHERE id = ?').bind(id).first();
-  if (!before) fail(404, 'Pay rate not found');
-  await c.env.DB.batch([
-    c.env.DB.prepare('DELETE FROM pay_rates WHERE id = ?').bind(id),
-    auditStmt(c.env.DB, actor.id, 'delete', 'pay_rate', id, before, null),
-  ]);
-  return c.json({ ok: true });
-});
+  /** Create or update a rate. Applies to new entries; past entries keep their snapshot unless asked. */
+  adminRoutes.put(path, requireAdmin, async (c) => {
+    const actor = c.get('user');
+    const b = await c.req.json<Record<string, unknown>>();
+    const userId = toInt(b.user_id, 'person');
+    const clientId = toInt(b.client_id, 'client');
+    const engagementId = optInt(b.engagement_id, 'engagement');
+    const rate = dollarsToCents(b.rate, label);
+    if (rate === null) fail(422, `Enter a ${label.toLowerCase()}`);
+    const existing = await c.env.DB
+      .prepare(`SELECT * FROM ${table} WHERE user_id = ? AND client_id = ? AND engagement_id IS ?`)
+      .bind(userId, clientId, engagementId)
+      .first<{ id: number }>();
+    if (existing) {
+      await c.env.DB.batch([
+        c.env.DB.prepare(`UPDATE ${table} SET rate_cents = ? WHERE id = ?`).bind(rate, existing.id),
+        auditStmt(c.env.DB, actor.id, 'update', entity, existing.id, existing, { ...existing, rate_cents: rate }),
+      ]);
+    } else {
+      const row = (await c.env.DB
+        .prepare(`INSERT INTO ${table} (user_id, client_id, engagement_id, rate_cents) VALUES (?, ?, ?, ?) RETURNING *`)
+        .bind(userId, clientId, engagementId, rate)
+        .first()) as { id: number };
+      await audit(c.env.DB, actor.id, 'create', entity, row.id, null, row);
+    }
+    // Optionally re-price this person's unbilled entries in open months (e.g. a rate set late).
+    if (b.apply_to_open_entries === true) {
+      const res = await c.env.DB
+        .prepare(
+          `UPDATE time_entries SET ${entryColumn} = ?
+            WHERE user_id = ? AND status = 'open' AND source = 'app'
+              AND substr(work_date, 1, 7) NOT IN (SELECT month FROM periods WHERE status = 'closed')
+              AND engagement_id IN (SELECT id FROM engagements WHERE client_id = ? AND (? IS NULL OR id = ?))
+              ${engagementId === null ? `AND engagement_id NOT IN (SELECT engagement_id FROM ${table} WHERE user_id = ? AND engagement_id IS NOT NULL)` : ''}`,
+        )
+        .bind(...(engagementId === null ? [rate, userId, clientId, null, null, userId] : [rate, userId, clientId, engagementId, engagementId]))
+        .run();
+      await audit(c.env.DB, actor.id, 'reprice', 'time_entry', null, null, { kind: entryColumn, user_id: userId, client_id: clientId, engagement_id: engagementId, rate_cents: rate, rows: res.meta.changes });
+    }
+    return c.json({ ok: true });
+  });
+
+  adminRoutes.delete(`${path}/:id`, requireAdmin, async (c) => {
+    const actor = c.get('user');
+    const id = toInt(c.req.param('id'), 'id');
+    const before = await c.env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first();
+    if (!before) fail(404, `${label} not found`);
+    await c.env.DB.batch([
+      c.env.DB.prepare(`DELETE FROM ${table} WHERE id = ?`).bind(id),
+      auditStmt(c.env.DB, actor.id, 'delete', entity, id, before, null),
+    ]);
+    return c.json({ ok: true });
+  });
+}
+
+rateRoutes('/pay-rates', 'pay_rates', 'pay_rate_cents', 'Pay rate');
+rateRoutes('/bill-rates', 'bill_rates', 'bill_rate_cents', 'Bill rate');
 
 // ------------------------------------------------------------------ settings
 

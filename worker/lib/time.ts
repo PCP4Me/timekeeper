@@ -50,6 +50,18 @@ export function previousMonth(month: string): string {
   return d.toISOString().slice(0, 7);
 }
 
+export function nextMonth(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7);
+}
+
+/** Months from a to b counting both ends: 2026-09 to 2026-12 is 4. */
+export function monthsInclusive(a: string, b: string): number {
+  const [ay, am] = a.split('-').map(Number);
+  const [by, bm] = b.split('-').map(Number);
+  return (by * 12 + bm) - (ay * 12 + am) + 1;
+}
+
 /** Monday of the week containing date. */
 export function weekStart(date: string): string {
   const d = new Date(date + 'T00:00:00Z');

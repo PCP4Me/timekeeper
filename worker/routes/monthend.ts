@@ -8,8 +8,8 @@ import { fail, optStr, reqMonth, toInt } from '../lib/http';
 import { buildInvoices, engagementStats, type InvoiceModel } from '../lib/billing';
 import { authorizeUrl, createInvoice, exchangeCode, getConnection, qboConfigured, qboQuery, type QboInvoiceLine } from '../lib/qbo';
 import { contractorSummary } from './reports';
-import { monthRange } from '../lib/time';
-import { dollars } from '../lib/money';
+import { localToday, monthRange } from '../lib/time';
+import { qboQty } from '../lib/money';
 import { isMonthClosed } from '../lib/rules';
 
 export const monthEndRoutes = new Hono<AppEnv>();
@@ -46,7 +46,37 @@ monthEndRoutes.get('/monthend/:month/invoice/:key', async (c) => {
   const clientId = toInt(key.split('-')[1], 'client');
   const inv = (await buildInvoices(c.env.DB, month, clientId)).find((i) => i.key === key);
   if (!inv) fail(404, 'Nothing to bill for that client this month');
-  return c.json(inv);
+  const settings = await getSettings(c.env.DB);
+  const { preview, problems } = qboLines(inv, settings);
+  return c.json({ ...inv, qbo_lines: preview, qbo_problems: problems, qbo_txn_date: invoiceDate(inv, settings) });
+});
+
+/** The customer message printed on one invoice. Blank resets it to the default from Settings. */
+monthEndRoutes.put('/monthend/:month/invoice/:key/memo', async (c) => {
+  const actor = c.get('user');
+  const month = reqMonth(c.req.param('month'));
+  const key = c.req.param('key');
+  if (!/^client-\d+(-eng-\d+)?$/.test(key)) fail(422, 'Unknown invoice');
+  const body = await c.req.json<Record<string, unknown>>();
+  const memo = optStr(body.memo, 1000).trim();
+  const pushed = await c.env.DB
+    .prepare('SELECT 1 FROM invoices WHERE month = ? AND client_id = ? AND engagement_id IS ?')
+    .bind(month, toInt(key.split('-')[1], 'client'), key.includes('-eng-') ? toInt(key.split('-')[3], 'engagement') : null)
+    .first();
+  if (pushed) fail(409, 'This invoice is already in QuickBooks. Change the message there.');
+  if (memo) {
+    await c.env.DB
+      .prepare(
+        `INSERT INTO invoice_memos (month, invoice_key, memo, updated_by) VALUES (?, ?, ?, ?)
+         ON CONFLICT (month, invoice_key) DO UPDATE SET memo = excluded.memo, updated_by = excluded.updated_by, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+      )
+      .bind(month, key, memo, actor.id)
+      .run();
+  } else {
+    await c.env.DB.prepare('DELETE FROM invoice_memos WHERE month = ? AND invoice_key = ?').bind(month, key).run();
+  }
+  await audit(c.env.DB, actor.id, 'update', 'invoice_memo', `${month}:${key}`, null, { memo });
+  return c.json({ ok: true });
 });
 
 monthEndRoutes.get('/monthend/:month/contractors', async (c) => {
@@ -88,70 +118,75 @@ monthEndRoutes.delete('/monthend/:month/contractors/:userId/approve', async (c) 
 
 // ------------------------------------------------------------------ QuickBooks push
 
-function monthLabel(month: string): string {
-  const [y, m] = month.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, 1)).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "2026-11-04" -> "4 Nov 2026", as MinuteDock wrote it. */
+function mdDate(date: string): string {
+  const [y, m, d] = date.split('-').map(Number);
+  return `${d} ${MON[m - 1]} ${y}`;
 }
 
-/** Turn an invoice model into QuickBooks lines: a header and subtotal per engagement section. */
-export function qboLines(inv: InvoiceModel, settings: Settings): QboInvoiceLine[] {
-  const defaultItem = settings.qbo_default_item_id;
-  const expenseItem = settings.qbo_expense_item_id ?? defaultItem;
-  const multi = inv.sections.length > 1;
+export interface QboPreviewLine { description: string; item: string; qty: number; rate: number; amount: number; service_date: string | null }
+
+/**
+ * QuickBooks lines in MinuteDock's layout. Retainers are one "On Retainer" line. Hourly work is
+ * one "Hours" line per entry, sorted by date then person, described as
+ * "4 Nov 2026 — Ashley Graham — ACO — notes", with exact hours as the quantity and the
+ * person's bill rate as the price. Rebillable expenses follow.
+ */
+export function qboLines(inv: InvoiceModel, settings: Settings): { lines: QboInvoiceLine[]; preview: QboPreviewLine[]; problems: string[] } {
+  const problems = new Set<string>();
   const lines: QboInvoiceLine[] = [];
+  const preview: QboPreviewLine[] = [];
   const money = (cents: number) => Math.round(cents) / 100;
+  const itemName = (id: string | null) =>
+    !id ? '(no item)'
+      : id === settings.qbo_default_item_id ? settings.qbo_default_item_name ?? id
+      : id === settings.qbo_fixed_fee_item_id ? settings.qbo_fixed_fee_item_name ?? id
+      : id === settings.qbo_expense_item_id ? settings.qbo_expense_item_name ?? id
+      : `Item ${id}`;
+  const add = (description: string, item: string | null, qty: number, rateCents: number, amountCents: number, serviceDate: string | null) => {
+    const text = description.slice(0, 4000);
+    lines.push({
+      DetailType: 'SalesItemLineDetail',
+      Description: text,
+      Amount: money(amountCents),
+      SalesItemLineDetail: { ItemRef: { value: item ?? '' }, Qty: qty, UnitPrice: money(rateCents), ...(serviceDate ? { ServiceDate: serviceDate } : {}) },
+    });
+    preview.push({ description: text, item: itemName(item), qty, rate: money(rateCents), amount: money(amountCents), service_date: serviceDate });
+  };
 
   for (const sec of inv.sections) {
-    const billable = sec.lines.filter((l) => l.billable && l.billed_minutes > 0);
-    if (!billable.length && !sec.expenses.length && sec.billing_model !== 'fixed_fee') continue;
-    if (multi) {
-      lines.push({ DetailType: 'DescriptionOnly', Description: `${sec.engagement_name}${sec.po_code ? ` (${sec.po_code})` : ''}`, DescriptionLineDetail: {} });
-    }
-    if (sec.billing_model === 'fixed_fee') {
-      if (!defaultItem) throw new Error('Pick a default QuickBooks item under Admin > Settings before pushing fixed-fee invoices');
-      lines.push({
-        DetailType: 'SalesItemLineDetail',
-        Description: `${sec.engagement_name}: monthly fee, ${monthLabel(inv.month)}`,
-        Amount: money(sec.monthly_fee_cents ?? 0),
-        SalesItemLineDetail: { ItemRef: { value: defaultItem }, Qty: 1, UnitPrice: money(sec.monthly_fee_cents ?? 0) },
-      });
-      for (const l of sec.lines.filter((x) => x.billable)) {
-        lines.push({
-          DetailType: 'DescriptionOnly',
-          Description: `${l.date}  ${l.person}  ${l.work_type} / ${l.task}  ${l.billed_hours.toFixed(2)} h${l.notes ? `  ${l.notes}` : ''}`.slice(0, 4000),
-          DescriptionLineDetail: { ServiceDate: l.date },
-        });
-      }
-    } else {
-      for (const l of billable) {
-        const item = l.qbo_item_id ?? defaultItem;
-        if (!item) throw new Error(`Map "${l.work_type}" to a QuickBooks item, or pick a default item under Admin > Settings`);
-        lines.push({
-          DetailType: 'SalesItemLineDetail',
-          Description: `${l.person} | ${l.work_type} / ${l.task}${l.notes ? ` | ${l.notes}` : ''}`.slice(0, 4000),
-          Amount: money(l.amount_cents),
-          SalesItemLineDetail: { ItemRef: { value: item }, Qty: l.billed_hours, UnitPrice: money(l.rate_cents), ServiceDate: l.date },
-        });
-      }
-    }
-    for (const x of sec.expenses) {
-      if (!expenseItem) throw new Error('Pick a QuickBooks item for rebillable expenses under Admin > Settings');
-      lines.push({
-        DetailType: 'SalesItemLineDetail',
-        Description: `Expense: ${x.category}, ${x.person}${x.notes ? ` | ${x.notes}` : ''}`.slice(0, 4000),
-        Amount: money(x.amount_cents),
-        SalesItemLineDetail: { ItemRef: { value: expenseItem }, Qty: 1, UnitPrice: money(x.amount_cents), ServiceDate: x.date },
-      });
-    }
-    if (multi) {
-      lines.push({
-        DetailType: 'DescriptionOnly',
-        Description: `Subtotal, ${sec.engagement_name}: ${sec.billed_hours_total.toFixed(2)} hours, ${dollars(sec.total_cents)}`,
-        DescriptionLineDetail: {},
-      });
-    }
+    if (sec.billing_model !== 'fixed_fee' || !sec.fee_month) continue;
+    const item = settings.qbo_fixed_fee_item_id ?? settings.qbo_default_item_id;
+    if (!item) problems.add('Pick the QuickBooks item for retainers (e.g. "On Retainer") under Admin > Settings');
+    add(sec.fee_description ?? sec.engagement_name, item, 1, sec.monthly_fee_cents ?? 0, sec.monthly_fee_cents ?? 0, null);
   }
-  return lines;
+
+  const hourly = inv.sections
+    .filter((sec) => sec.billing_model === 'hourly')
+    .flatMap((sec) => sec.lines.filter((l) => l.billable && l.billed_minutes > 0).map((l) => ({ l, sec })))
+    .sort((a, b) => a.l.date.localeCompare(b.l.date) || a.l.person.localeCompare(b.l.person) || a.l.entry_id - b.l.entry_id);
+  for (const { l, sec } of hourly) {
+    const item = l.qbo_item_id ?? settings.qbo_default_item_id;
+    if (!item) problems.add(`Pick the QuickBooks item for hours (e.g. "Hours") under Admin > Settings`);
+    add(`${mdDate(l.date)} — ${l.person} — ${sec.engagement_name} — ${l.notes.trim() || l.task}`, item, qboQty(l.billed_minutes), l.rate_cents, l.amount_cents, l.date);
+  }
+
+  const expenses = inv.sections.flatMap((sec) => sec.expenses.map((x) => ({ x, sec }))).sort((a, b) => a.x.date.localeCompare(b.x.date));
+  for (const { x, sec } of expenses) {
+    const item = settings.qbo_expense_item_id ?? settings.qbo_default_item_id;
+    if (!item) problems.add('Pick a QuickBooks item for rebillable expenses under Admin > Settings');
+    const category = x.category.charAt(0).toUpperCase() + x.category.slice(1);
+    add(`${mdDate(x.date)} — ${x.person} — ${sec.engagement_name} — ${category}${x.notes ? `: ${x.notes}` : ''}`, item, 1, x.amount_cents, x.amount_cents, x.date);
+  }
+  return { lines, preview, problems: [...problems] };
+}
+
+/** Hourly work and arrears fees are dated the last day of the month; an advance-only retainer invoice is dated the day it's pushed. */
+function invoiceDate(inv: InvoiceModel, settings: Settings): string {
+  const arrears = inv.sections.some((s) =>
+    s.lines.some((l) => l.billable && l.billed_minutes > 0 && s.billing_model === 'hourly') || s.expenses.length || (s.fee_month && s.fee_month === inv.month));
+  return arrears ? monthRange(inv.month).to : localToday(settings.timezone);
 }
 
 async function pushOne(env: Env, inv: InvoiceModel, settings: Settings, userId: number) {
@@ -159,9 +194,10 @@ async function pushOne(env: Env, inv: InvoiceModel, settings: Settings, userId: 
   if (!inv.qbo_customer_id) return { key: inv.key, status: 'error', message: 'Link this client to a QuickBooks customer first' };
   if (inv.total_cents <= 0) return { key: inv.key, status: 'skipped', message: 'Nothing billable' };
   try {
-    const lines = qboLines(inv, settings);
-    const memo = `Timekeeper ${inv.month}${inv.engagement_id ? ` engagement ${inv.engagement_id}` : ''}`;
-    const created = await createInvoice(env, inv.qbo_customer_id, monthRange(inv.month).to, lines, memo);
+    const { lines, problems } = qboLines(inv, settings);
+    if (problems.length) return { key: inv.key, status: 'error', message: problems.join('. ') };
+    const privateNote = `Timekeeper ${inv.month}${inv.engagement_id ? ` engagement ${inv.engagement_id}` : ''}`;
+    const created = await createInvoice(env, inv.qbo_customer_id, invoiceDate(inv, settings), lines, privateNote, inv.memo);
     const row = await env.DB
       .prepare(
         `INSERT INTO invoices (client_id, engagement_id, month, total_cents, qbo_invoice_id, qbo_doc_number, pushed_by)

@@ -124,6 +124,10 @@ function engagementFields(b: Record<string, unknown>, base: Record<string, unkno
       next[k] = v;
     }
   }
+  if (b.fee_timing !== undefined) {
+    if (b.fee_timing !== 'advance' && b.fee_timing !== 'arrears') fail(422, 'Fee timing must be in advance or in arrears');
+    next.fee_timing = b.fee_timing;
+  }
   if (b.active !== undefined) next.active = bool01(b.active, 1);
   if (next.billing_model === 'fixed_fee' && !next.monthly_fee_cents) fail(422, 'A fixed-fee engagement needs a monthly fee');
   return next;
@@ -131,7 +135,7 @@ function engagementFields(b: Record<string, unknown>, base: Record<string, unkno
 
 const ENGAGEMENT_DEFAULTS = {
   po_code: null, billing_model: 'hourly', bill_rate_cents: null, rounding_minutes: null, monthly_fee_cents: null,
-  target_margin_pct: null, shadow_rate_cents: null, budget_hours: null, budget_cents: null, start_date: null, end_date: null, active: 1,
+  target_margin_pct: null, shadow_rate_cents: null, budget_hours: null, budget_cents: null, start_date: null, end_date: null, fee_timing: 'advance', active: 1,
 };
 
 async function writeEngagement(db: D1Database, id: number | null, e: Record<string, unknown>) {

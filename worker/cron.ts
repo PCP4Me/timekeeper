@@ -52,26 +52,49 @@ async function closePreviousMonth(env: Env, settings: Settings, today: string): 
     emailLayout(`${prev} is closed`, `<p>Time and expenses for ${prev} are locked. The month-end review screen is ready.</p>`, `${env.APP_URL}/#/monthend?month=${prev}`));
 }
 
-/** 4:30 PM email to anyone who logged nothing today. */
+/** Fill {first_name}, {date} and {window_days} in admin-written reminder text. */
+export function fillTemplate(text: string, vars: Record<string, string>): string {
+  return text.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? vars[k] : m));
+}
+
+/** Plain text with blank-line paragraphs to safe HTML. */
+export function textToHtml(text: string): string {
+  return text
+    .split(/\n\s*\n/)
+    .map((p) => `<p>${escapeHtml(p.trim()).replace(/\n/g, '<br>')}</p>`)
+    .join('');
+}
+
+/**
+ * "No time logged today" email. Admins set the time, days and wording; each person can have
+ * their own time and days, or be switched off.
+ */
 async function dailyReminders(env: Env, settings: Settings, local: ReturnType<typeof zonedParts>): Promise<void> {
-  if (!settings.reminders_enabled || !isWeekday(local.date)) return;
-  const [rh, rm] = settings.reminder_time.split(':').map(Number);
+  if (!settings.reminders_enabled) return;
+  const isoDay = ((new Date(local.date + 'T00:00:00Z').getUTCDay() + 6) % 7) + 1;
   const nowMin = local.hour * 60 + local.minute;
-  // Send in the 3 hours after the reminder time, so a missed cron run still catches up.
-  if (nowMin < rh * 60 + rm || nowMin > rh * 60 + rm + 180) return;
   const { results } = await env.DB
     .prepare(
-      `SELECT u.id, u.email, u.name FROM users u
+      `SELECT u.id, u.email, u.name, u.reminder_time, u.reminder_days FROM users u
         WHERE u.active = 1 AND u.reminders_enabled = 1
           AND NOT EXISTS (SELECT 1 FROM time_entries te WHERE te.user_id = u.id AND te.work_date = ?)
           AND NOT EXISTS (SELECT 1 FROM timers tm WHERE tm.user_id = u.id)`,
     )
     .bind(local.date)
-    .all<{ id: number; email: string; name: string }>();
+    .all<{ id: number; email: string; name: string; reminder_time: string | null; reminder_days: string | null }>();
   for (const u of results) {
-    const first = escapeHtml(u.name.split(' ')[0]);
-    await sendOnce(env, 'daily_reminder', `daily_reminder:${u.id}:${local.date}`, [u.email], 'Timekeeper: no time logged today',
-      emailLayout('No time logged today', `<p>Hi ${first}, there's nothing in Timekeeper for today yet. If you worked, please log it before you finish so we can keep an eye on budgets.</p><p>Entries more than ${settings.entry_window_days} days old lock automatically.</p>`, env.APP_URL));
+    let days = settings.reminder_days;
+    if (u.reminder_days) {
+      try { days = JSON.parse(u.reminder_days) as number[]; } catch { /* keep the company days */ }
+    }
+    if (!days.includes(isoDay)) continue;
+    const [rh, rm] = (u.reminder_time ?? settings.reminder_time).split(':').map(Number);
+    // Send in the 3 hours after the reminder time, so a missed cron run still catches up.
+    if (nowMin < rh * 60 + rm || nowMin > rh * 60 + rm + 180) continue;
+    const vars = { first_name: u.name.split(' ')[0], date: local.date, window_days: String(settings.entry_window_days) };
+    const subject = fillTemplate(settings.reminder_subject, vars);
+    await sendOnce(env, 'daily_reminder', `daily_reminder:${u.id}:${local.date}`, [u.email], subject,
+      emailLayout(subject, textToHtml(fillTemplate(settings.reminder_body, vars)), env.APP_URL));
   }
 }
 

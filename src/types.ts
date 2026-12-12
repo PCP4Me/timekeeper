@@ -5,6 +5,9 @@ export interface User {
   role: 'admin' | 'contractor';
   active: number;
   reminders_enabled: number;
+  default_pay_rate_cents?: number | null;
+  reminder_time?: string | null;
+  reminder_days?: string | null;
 }
 
 export interface Me {
@@ -42,6 +45,7 @@ export interface Engagement {
   budget_cents?: number | null;
   start_date?: string | null;
   end_date?: string | null;
+  fee_timing?: 'advance' | 'arrears';
 }
 
 export interface WorkType {

@@ -4,7 +4,7 @@
  */
 import type { Settings } from './settings';
 import { amountCents, billAmountCents, hours, roundUpMinutes } from './money';
-import { localToday, monthRange, daysBetween } from './time';
+import { localToday, monthRange, daysBetween, monthsInclusive, nextMonth } from './time';
 
 export interface InvoiceLine {
   entry_id: number;
@@ -41,6 +41,9 @@ export interface InvoiceSection {
   po_code: string | null;
   billing_model: 'hourly' | 'fixed_fee';
   monthly_fee_cents: number | null;
+  /** Month whose fixed fee this invoice carries (next month when billed in advance), or null. */
+  fee_month: string | null;
+  fee_description: string | null;
   rounding_minutes: number;
   lines: InvoiceLine[];
   expenses: InvoiceExpense[];
@@ -65,6 +68,8 @@ export interface InvoiceModel {
   expense_amount_cents: number;
   total_cents: number;
   warnings: string[];
+  /** Customer message printed on the QuickBooks invoice. */
+  memo: string;
   pushed: { id: number; qbo_invoice_id: string | null; qbo_doc_number: string | null; pushed_at: string } | null;
 }
 
@@ -96,6 +101,27 @@ interface EntryRow {
   long_timer: number;
   status: string;
   invoice_id: number | null;
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/**
+ * MinuteDock's retainer line: "Managed Care Contracting - SOW effective 9/1/2026 - December 2026 - month 4/12".
+ * The month counter starts at the engagement start date; the term runs to the end date when one is set.
+ */
+export function feeDescription(name: string, start: string | null, end: string | null, feeMonth: string): string {
+  const [y, m] = feeMonth.split('-').map(Number);
+  const parts = [name];
+  if (start) {
+    const [sy, sm, sd] = start.split('-').map(Number);
+    parts.push(`SOW effective ${sm}/${sd}/${sy}`);
+  }
+  parts.push(`${MONTHS[m - 1]} ${y}`);
+  if (start) {
+    const n = monthsInclusive(start.slice(0, 7), feeMonth);
+    parts.push(end ? `month ${n}/${monthsInclusive(start.slice(0, 7), end.slice(0, 7))}` : `month ${n}`);
+  }
+  return parts.join(' - ');
 }
 
 /** Build one invoice model per client (or per engagement when the client is set that way). */
@@ -139,18 +165,36 @@ export async function buildInvoices(db: D1Database, month: string, clientId?: nu
     .bind(...binds)
     .all<{ id: number; expense_date: string; user_name: string; category: string; notes: string; amount_cents: number; engagement_id: number; client_id: number }>();
 
-  // Fixed-fee engagements bill their fee even in a month with no entries.
-  const fixedFee = await db
+  // Fixed-fee engagements bill their fee even in a month with no entries. A fee billed in advance
+  // goes out with the previous month's invoices (December's retainer with November's hours).
+  const next = nextMonth(month);
+  const fixedFeeAll = await db
     .prepare(
       `SELECT c.id AS client_id, c.name AS client_name, c.qbo_customer_id, c.qbo_customer_name, c.invoice_layout,
-              e.id AS engagement_id, e.name AS engagement_name, e.po_code, e.monthly_fee_cents,
+              e.id AS engagement_id, e.name AS engagement_name, e.po_code, e.monthly_fee_cents, e.fee_timing, e.start_date, e.end_date,
               COALESCE(e.rounding_minutes, c.rounding_minutes) AS rounding_minutes
          FROM engagements e JOIN clients c ON c.id = e.client_id
-        WHERE e.billing_model = 'fixed_fee' AND e.active = 1
-          AND (e.start_date IS NULL OR e.start_date <= ?) AND (e.end_date IS NULL OR e.end_date >= ?) ${clientFilter}`,
+        WHERE e.billing_model = 'fixed_fee' AND e.active = 1 ${clientFilter}`,
     )
-    .bind(...(clientId ? [to, from, clientId] : [to, from]))
-    .all<Omit<EntryRow, 'id'>>();
+    .bind(...(clientId ? [clientId] : []))
+    .all<Omit<EntryRow, 'id'> & { fee_timing: 'advance' | 'arrears'; start_date: string | null; end_date: string | null }>();
+  const fixedFee = fixedFeeAll.results
+    .map((f) => ({ ...f, fee_month: f.fee_timing === 'arrears' ? month : next }))
+    .filter((f) => {
+      const r = monthRange(f.fee_month);
+      return (!f.start_date || f.start_date <= r.to) && (!f.end_date || f.end_date >= r.from);
+    });
+
+  const memos = await db
+    .prepare('SELECT invoice_key, memo FROM invoice_memos WHERE month = ?')
+    .bind(month)
+    .all<{ invoice_key: string; memo: string }>();
+  const defaultMemo = await db.prepare("SELECT value FROM settings WHERE key = 'invoice_customer_memo'").first<{ value: string }>();
+  const memoFor = (key: string) => {
+    const m = memos.results.find((x) => x.invoice_key === key);
+    if (m) return m.memo;
+    try { return defaultMemo ? (JSON.parse(defaultMemo.value) as string) : ''; } catch { return ''; }
+  };
 
   const pushed = await db
     .prepare('SELECT id, client_id, engagement_id, qbo_invoice_id, qbo_doc_number, pushed_at FROM invoices WHERE month = ? AND source = ?')
@@ -173,7 +217,7 @@ export async function buildInvoices(db: D1Database, month: string, clientId?: nu
       inv = {
         key, client_id: r.client_id, client_name: r.client_name, engagement_id: perEng ? r.engagement_id : null,
         qbo_customer_id: r.qbo_customer_id, qbo_customer_name: r.qbo_customer_name, month, sections: [],
-        hours_total: 0, billed_hours_total: 0, expense_amount_cents: 0, total_cents: 0, warnings: [],
+        hours_total: 0, billed_hours_total: 0, expense_amount_cents: 0, total_cents: 0, warnings: [], memo: memoFor(key),
         pushed: p ? { id: p.id, qbo_invoice_id: p.qbo_invoice_id, qbo_doc_number: p.qbo_doc_number, pushed_at: p.pushed_at } : null,
       };
       invoices.set(key, inv);
@@ -182,8 +226,8 @@ export async function buildInvoices(db: D1Database, month: string, clientId?: nu
     if (!sec) {
       sec = {
         engagement_id: r.engagement_id, engagement_name: r.engagement_name, po_code: r.po_code,
-        billing_model: r.billing_model, monthly_fee_cents: r.monthly_fee_cents, rounding_minutes: r.rounding_minutes,
-        lines: [], expenses: [], hours_total: 0, billed_hours_total: 0, time_amount_cents: 0, expense_amount_cents: 0, total_cents: 0,
+        billing_model: r.billing_model, monthly_fee_cents: r.monthly_fee_cents, fee_month: null, fee_description: null,
+        rounding_minutes: r.rounding_minutes, lines: [], expenses: [], hours_total: 0, billed_hours_total: 0, time_amount_cents: 0, expense_amount_cents: 0, total_cents: 0,
       };
       sectionOf.set(r.engagement_id, sec);
       inv.sections.push(sec);
@@ -191,7 +235,11 @@ export async function buildInvoices(db: D1Database, month: string, clientId?: nu
     return sec;
   };
 
-  for (const f of fixedFee.results) ensure({ ...f, billing_model: 'fixed_fee' });
+  for (const f of fixedFee) {
+    const sec = ensure({ ...f, billing_model: 'fixed_fee' });
+    sec.fee_month = f.fee_month;
+    sec.fee_description = feeDescription(f.engagement_name, f.start_date, f.end_date, f.fee_month);
+  }
 
   for (const r of entries.results) {
     const sec = ensure(r);
@@ -237,7 +285,7 @@ export async function buildInvoices(db: D1Database, month: string, clientId?: nu
       sec.hours_total = hours(sec.lines.reduce((s, l) => s + l.minutes, 0));
       sec.billed_hours_total = hours(sec.lines.reduce((s, l) => s + l.billed_minutes, 0));
       sec.time_amount_cents = sec.billing_model === 'fixed_fee'
-        ? sec.monthly_fee_cents ?? 0
+        ? (sec.fee_month ? sec.monthly_fee_cents ?? 0 : 0)
         : sec.lines.reduce((s, l) => s + l.amount_cents, 0);
       sec.expense_amount_cents = sec.expenses.reduce((s, x) => s + x.amount_cents, 0);
       sec.total_cents = sec.time_amount_cents + sec.expense_amount_cents;

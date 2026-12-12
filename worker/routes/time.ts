@@ -243,7 +243,7 @@ timeRoutes.post('/time', async (c) => {
     const dup = await c.env.DB.prepare('SELECT 1 FROM time_entries WHERE user_id = ? AND calendar_event_id = ?').bind(ownerId, calendarEventId).first();
     if (dup) fail(409, 'That meeting is already logged');
   }
-  const billRate = await resolveBillRate(c.env.DB, engagementId, workTypeId);
+  const billRate = await resolveBillRate(c.env.DB, engagementId, workTypeId, ownerId);
   const payRate = await resolvePayRate(c.env.DB, ownerId, engagementId);
 
   const row = await c.env.DB
@@ -331,7 +331,7 @@ timeRoutes.patch('/time/:id', async (c) => {
     next.engagement_id !== before.engagement_id || next.work_type_id !== before.work_type_id || next.task_id !== before.task_id;
   if (comboChanged) await assertValidCombo(c.env.DB, next.engagement_id, next.work_type_id, next.task_id);
   if (comboChanged || next.user_id !== before.user_id) {
-    next.bill_rate_cents = await resolveBillRate(c.env.DB, next.engagement_id, next.work_type_id);
+    next.bill_rate_cents = await resolveBillRate(c.env.DB, next.engagement_id, next.work_type_id, next.user_id);
     next.pay_rate_cents = await resolvePayRate(c.env.DB, next.user_id, next.engagement_id);
   }
 
@@ -413,7 +413,7 @@ async function stopTimer(db: D1Database, user: AppUser, settings: Settings, note
   }
   const minutes = Math.min(elapsedMin, 1440);
   await assertCanWriteDate(db, user, user.id, workDate, settings);
-  const billRate = await resolveBillRate(db, timer.engagement_id, timer.work_type_id);
+  const billRate = await resolveBillRate(db, timer.engagement_id, timer.work_type_id, user.id);
   const payRate = await resolvePayRate(db, user.id, timer.engagement_id);
   const sameDay = startLocal.date === endLocal.date;
   const longTimer = minutes > settings.long_timer_hours * 60 ? 1 : 0;

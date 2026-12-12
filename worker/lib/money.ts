@@ -21,9 +21,14 @@ export function dollars(cents: number): string {
 }
 
 /**
- * Client-facing amount: the invoice shows hours to two decimals, and QuickBooks checks
- * that amount = quantity x rate, so bill from the two-decimal hours.
+ * Client-facing amount for billed minutes. Like MinuteDock, the QuickBooks line carries the
+ * exact hours (e.g. 0.4166667) so amount = quantity x rate to the cent.
  */
 export function billAmountCents(billedMinutes: number, rateCents: number): number {
-  return Math.round(hours(billedMinutes) * rateCents);
+  return amountCents(billedMinutes, rateCents);
+}
+
+/** Quantity for a QuickBooks line: hours to 7 decimals, the precision QuickBooks keeps. */
+export function qboQty(minutes: number): number {
+  return Math.round((minutes / 60) * 1e7) / 1e7;
 }

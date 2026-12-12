@@ -1,13 +1,39 @@
 /** Admin: entry rules, reminders, alerts, mileage, QuickBooks connection, audit log. */
 import { Fragment, useEffect, useState } from 'react';
 import { api } from '../../api';
-import { Badge, Button, Card, Checkbox, ErrorNote, Field, Input, Select, Spinner, Table, useAction, useLoad } from '../../components/ui';
+import { Badge, Button, Card, Checkbox, ErrorNote, Field, Input, Select, Spinner, Table, Textarea, useAction, useLoad } from '../../components/ui';
 
 interface SettingsData {
   timezone: string; entry_window_days: number; late_after_days: number; reminder_time: string; reminders_enabled: boolean;
   long_timer_hours: number; alert_thresholds: number[]; alert_recipients: string[]; pace_alerts_enabled: boolean;
   auto_close_months: boolean; mileage_rate_cents: number; owner_time_counts_as_cost: boolean;
   qbo_default_item_id: string | null; qbo_default_item_name: string | null; qbo_expense_item_id: string | null; qbo_expense_item_name: string | null;
+  qbo_fixed_fee_item_id: string | null; qbo_fixed_fee_item_name: string | null; invoice_customer_memo: string;
+  reminder_days: number[]; reminder_subject: string; reminder_body: string;
+}
+
+export const WEEKDAYS: [number, string][] = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
+
+/** Toggle buttons for ISO weekdays (1 = Monday). */
+export function DayPicker({ value, onChange }: { value: number[]; onChange: (days: number[]) => void }) {
+  return (
+    <div className="inline-flex flex-wrap gap-1">
+      {WEEKDAYS.map(([d, label]) => {
+        const on = value.includes(d);
+        return (
+          <button
+            key={d}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onChange(on ? value.filter((x) => x !== d) : [...value, d].sort())}
+            className={on ? 'rounded-md border border-brand-700 bg-brand-700 px-2.5 py-1.5 text-sm text-white' : 'rounded-md border border-stone-300 px-2.5 py-1.5 text-sm text-stone-600 hover:bg-stone-50'}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 interface Resp {
   settings: SettingsData; email_configured: boolean; mail_from: string;
@@ -39,9 +65,10 @@ export default function Settings() {
     await api.patch('/settings', { ...s, alert_recipients: recipients, alert_thresholds: thresholds });
     setRefresh((n) => n + 1);
   }, 'Settings saved');
-  const pickItem = (kind: 'default' | 'expense', id: string) => {
+  const pickItem = (kind: 'default' | 'expense' | 'fixed', id: string) => {
     const name = items?.find((i) => i.id === id)?.name ?? null;
     if (kind === 'default') set({ qbo_default_item_id: id || null, qbo_default_item_name: name });
+    else if (kind === 'fixed') set({ qbo_fixed_fee_item_id: id || null, qbo_fixed_fee_item_name: name });
     else set({ qbo_expense_item_id: id || null, qbo_expense_item_name: name });
   };
 
@@ -65,10 +92,22 @@ export default function Settings() {
             {data.email_configured ? <><Badge tone="green">Connected</Badge> Sending from {data.mail_from}</> : <><Badge tone="amber">Not set up</Badge> Emails are logged but not sent until the Microsoft Graph secrets and MAIL_FROM are set.</>}
           </p>
           <div className="space-y-3">
-            <div className="flex flex-wrap items-end gap-3">
-              <Checkbox label="Daily reminder when no time is logged" checked={s.reminders_enabled} onChange={(v) => set({ reminders_enabled: v })} />
-              <Field label="At"><Input type="time" value={s.reminder_time} onChange={(e) => set({ reminder_time: e.target.value })} /></Field>
-            </div>
+            <Checkbox label="Reminder email when someone has logged no time that day" checked={s.reminders_enabled} onChange={(v) => set({ reminders_enabled: v })} />
+            {s.reminders_enabled && (
+              <div className="space-y-3 rounded-md border border-stone-200 p-3">
+                <div className="flex flex-wrap items-end gap-3">
+                  <Field label="Send at"><Input type="time" value={s.reminder_time} onChange={(e) => set({ reminder_time: e.target.value })} /></Field>
+                  <div>
+                    <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-stone-500">On</span>
+                    <DayPicker value={s.reminder_days} onChange={(d) => set({ reminder_days: d })} />
+                  </div>
+                </div>
+                <Field label="Subject"><Input value={s.reminder_subject} onChange={(e) => set({ reminder_subject: e.target.value })} /></Field>
+                <Field label="Message" hint="{first_name}, {date} and {window_days} are filled in. A blank line starts a new paragraph. Each person can have their own time and days, or none, under People.">
+                  <Textarea rows={5} value={s.reminder_body} onChange={(e) => set({ reminder_body: e.target.value })} />
+                </Field>
+              </div>
+            )}
             <Field label="Alert recipients" hint="Margin, pace and month-close emails. Blank = every admin."><Input value={recipients} placeholder="marc@…, erin@…" onChange={(e) => setRecipients(e.target.value)} /></Field>
             <Field label="Alert thresholds (% of ceiling or budget)"><Input value={thresholds} onChange={(e) => setThresholds(e.target.value)} /></Field>
             <Checkbox label="Pace alert when the month is projected to pass the ceiling" checked={s.pace_alerts_enabled} onChange={(v) => set({ pace_alerts_enabled: v })} />
@@ -84,9 +123,15 @@ export default function Settings() {
           <div className="space-y-3 text-sm">
             <p><Badge tone="green">Connected</Badge> {data.qbo.company_name} ({data.qbo.environment}). Reconnect before {data.qbo.refresh_expires_at?.slice(0, 10)}.</p>
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Default item for time" hint="Used for fixed fees and any work type without its own item">
+              <Field label="Item for hours" hint="MinuteDock used “Hours”. A work type can have its own item.">
                 <Select value={s.qbo_default_item_id ?? ''} onChange={(e) => pickItem('default', e.target.value)}>
                   <option value="">Choose…</option>
+                  {items?.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
+                </Select>
+              </Field>
+              <Field label="Item for retainers" hint="MinuteDock used “On Retainer”.">
+                <Select value={s.qbo_fixed_fee_item_id ?? ''} onChange={(e) => pickItem('fixed', e.target.value)}>
+                  <option value="">Same as hours</option>
                   {items?.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
                 </Select>
               </Field>
@@ -97,6 +142,9 @@ export default function Settings() {
                 </Select>
               </Field>
             </div>
+            <Field label="Default message on invoices" hint="Printed on every invoice. Erin can change it per invoice during month-end review.">
+              <Textarea rows={2} value={s.invoice_customer_memo} onChange={(e) => set({ invoice_customer_memo: e.target.value })} />
+            </Field>
             <div className="flex gap-2">
               <a href="/api/qbo/connect"><Button size="sm">Reconnect</Button></a>
               <Button size="sm" variant="danger" onClick={() => confirm('Disconnect QuickBooks?') && run(async () => { await api.del('/qbo/connection'); setRefresh((n) => n + 1); }, 'Disconnected')}>Disconnect</Button>

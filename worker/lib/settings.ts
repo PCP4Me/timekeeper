@@ -5,6 +5,9 @@ export interface Settings {
   entry_window_days: number;
   late_after_days: number;
   reminder_time: string;          // HH:MM, company time zone
+  reminder_days: number[];        // ISO weekdays, 1 = Monday
+  reminder_subject: string;       // {first_name}, {date} and {window_days} are filled in
+  reminder_body: string;
   reminders_enabled: boolean;
   long_timer_hours: number;
   alert_thresholds: number[];     // percent of ceiling or budget
@@ -17,6 +20,9 @@ export interface Settings {
   qbo_default_item_name: string | null;
   qbo_expense_item_id: string | null;
   qbo_expense_item_name: string | null;
+  qbo_fixed_fee_item_id: string | null;   // e.g. "On Retainer"
+  qbo_fixed_fee_item_name: string | null;
+  invoice_customer_memo: string;          // default message printed on every invoice; editable per invoice
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -24,6 +30,10 @@ export const DEFAULT_SETTINGS: Settings = {
   entry_window_days: 7,
   late_after_days: 3,
   reminder_time: '16:30',
+  reminder_days: [1, 2, 3, 4, 5],
+  reminder_subject: 'Timekeeper: no time logged today',
+  reminder_body:
+    "Hi {first_name}, there's nothing in Timekeeper for today yet. If you worked, please log it before you finish so we can keep an eye on budgets.\n\nEntries more than {window_days} days old lock automatically.",
   reminders_enabled: true,
   long_timer_hours: 10,
   alert_thresholds: [75, 90, 100],
@@ -36,6 +46,9 @@ export const DEFAULT_SETTINGS: Settings = {
   qbo_default_item_name: null,
   qbo_expense_item_id: null,
   qbo_expense_item_name: null,
+  qbo_fixed_fee_item_id: null,
+  qbo_fixed_fee_item_name: null,
+  invoice_customer_memo: '',
 };
 
 export async function getSettings(db: D1Database): Promise<Settings> {
@@ -83,6 +96,30 @@ export function validateSettings(input: Record<string, unknown>): Partial<Settin
         const s = String(raw);
         if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(s)) throw new Error('Reminder time must be HH:MM');
         out.reminder_time = s;
+        break;
+      }
+      case 'reminder_days': {
+        const arr = (Array.isArray(raw) ? raw : String(raw).split(',')).map((v) => Number(String(v).trim()));
+        if (!arr.length || arr.some((d) => !Number.isInteger(d) || d < 1 || d > 7)) throw new Error('Reminder days must be weekday numbers from 1 (Monday) to 7 (Sunday)');
+        out.reminder_days = [...new Set(arr)].sort();
+        break;
+      }
+      case 'reminder_subject': {
+        const v = String(raw ?? '').trim();
+        if (!v || v.length > 200) throw new Error('The reminder subject must be 1 to 200 characters');
+        out.reminder_subject = v;
+        break;
+      }
+      case 'reminder_body': {
+        const v = String(raw ?? '').trim();
+        if (!v || v.length > 5000) throw new Error('The reminder message must be 1 to 5,000 characters');
+        out.reminder_body = v;
+        break;
+      }
+      case 'invoice_customer_memo': {
+        const v = String(raw ?? '').trim();
+        if (v.length > 1000) throw new Error('The invoice message must be under 1,000 characters');
+        out.invoice_customer_memo = v;
         break;
       }
       case 'reminders_enabled':

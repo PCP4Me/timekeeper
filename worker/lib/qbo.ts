@@ -159,6 +159,7 @@ export async function createInvoice(
   txnDate: string,
   lines: QboInvoiceLine[],
   memo: string,
+  customerMemo = '',
 ): Promise<{ Id: string; DocNumber?: string; TotalAmt: number }> {
   const res = await qboFetch<{ Invoice: { Id: string; DocNumber?: string; TotalAmt: number } }>(env, '/invoice', {
     method: 'POST',
@@ -167,6 +168,7 @@ export async function createInvoice(
       TxnDate: txnDate,
       Line: lines,
       PrivateNote: memo,
+      ...(customerMemo ? { CustomerMemo: { value: customerMemo.slice(0, 1000) } } : {}),
       // Leave the invoice unsent so Marc reviews and releases it in QuickBooks.
       EmailStatus: 'NotSet',
     }),

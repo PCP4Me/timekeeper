@@ -128,7 +128,7 @@ function EngagementModal({ eng, catalog, onClose, onDone }: { eng: Partial<Engag
     bill_rate: centsToInput(eng.bill_rate_cents), rounding_minutes: eng.rounding_minutes ? String(eng.rounding_minutes) : '',
     monthly_fee: centsToInput(eng.monthly_fee_cents), target_margin_pct: eng.target_margin_pct?.toString() ?? '20',
     shadow_rate: centsToInput(eng.shadow_rate_cents), budget_hours: eng.budget_hours?.toString() ?? '', budget: centsToInput(eng.budget_cents),
-    start_date: eng.start_date ?? '', end_date: eng.end_date ?? '', active: eng.active !== 0,
+    start_date: eng.start_date ?? '', end_date: eng.end_date ?? '', fee_timing: eng.fee_timing ?? 'advance', active: eng.active !== 0,
   });
   const existing = catalog.engagement_work_types.filter((x) => x.engagement_id === eng.id);
   const [wts, setWts] = useState<Record<number, { on: boolean; rate: string }>>(() =>
@@ -171,6 +171,12 @@ function EngagementModal({ eng, catalog, onClose, onDone }: { eng: Partial<Engag
                 <Field label="Target margin %"><Input inputMode="decimal" value={f.target_margin_pct} onChange={(e) => set({ target_margin_pct: e.target.value })} /></Field>
                 <Field label="Shadow rate ($/h)" hint="For the hours view"><Input inputMode="decimal" value={f.shadow_rate} onChange={(e) => set({ shadow_rate: e.target.value })} /></Field>
               </div>
+              <Field label="Fee is billed" hint="In advance: December's fee goes out with November's hourly invoices, as MinuteDock did. The invoice line reads “name - SOW effective start date - month - month n/term”, using the start and end dates below.">
+                <Select value={f.fee_timing} onChange={(e) => set({ fee_timing: e.target.value as 'advance' | 'arrears' })}>
+                  <option value="advance">In advance (next month's fee)</option>
+                  <option value="arrears">In arrears (this month's fee)</option>
+                </Select>
+              </Field>
               <p className="rounded bg-brand-50 px-3 py-2 text-sm text-brand-800">
                 Contractor cost ceiling: <b>{money(Math.round(ceiling * 100))}</b> a month
                 {Number(f.shadow_rate) > 0 && <> · about {(fee / Number(f.shadow_rate)).toFixed(0)} hours at the shadow rate</>}

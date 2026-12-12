@@ -46,7 +46,7 @@ BOOTSTRAP_ADMIN_EMAILS = "marc.malloy@sevenya.com"
 # Public URL of the app, used in email links and the QuickBooks redirect.
 APP_URL = "https://timekeeper.marc-malloy-bd4.workers.dev"
 # Mailbox that sends reminders and alerts through Microsoft Graph.
-MAIL_FROM = ""
+MAIL_FROM = "timesheets@sevenya.com"
 # "sandbox" while testing, "production" when connected to the real company file.
 QBO_ENVIRONMENT = "sandbox"
 

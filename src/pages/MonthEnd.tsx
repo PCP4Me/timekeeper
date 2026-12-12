@@ -1,5 +1,5 @@
 /** Month-end: close, review each client's draft invoice, push to QuickBooks, check contractor invoices. */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useApp, useRoute } from '../state';
 import { Badge, Button, Card, Empty, ErrorNote, Input, Modal, Spinner, Table, Textarea, cx, useAction, useLoad } from '../components/ui';
@@ -154,8 +154,12 @@ function ReopenModal({ open, month, onClose, onDone }: { open: boolean; month: s
 // ------------------------------------------------------------------ invoice preview
 
 interface Line { entry_id: number; date: string; person: string; work_type: string; task: string; notes: string; minutes: number; billed_minutes: number; hours: number; billed_hours: number; rate_cents: number; amount_cents: number; billable: boolean; written_down: boolean; warnings: string[] }
-interface Section { engagement_id: number; engagement_name: string; po_code: string | null; billing_model: string; monthly_fee_cents: number | null; rounding_minutes: number; lines: Line[]; expenses: { expense_id: number; date: string; person: string; category: string; notes: string; amount_cents: number }[]; hours_total: number; billed_hours_total: number; time_amount_cents: number; expense_amount_cents: number; total_cents: number }
-interface Invoice { client_name: string; qbo_customer_name: string | null; month: string; sections: Section[]; total_cents: number; pushed: unknown }
+interface QboLine { description: string; item: string; qty: number; rate: number; amount: number; service_date: string | null }
+interface Section { engagement_id: number; engagement_name: string; po_code: string | null; billing_model: string; monthly_fee_cents: number | null; fee_month: string | null; fee_description: string | null; rounding_minutes: number; lines: Line[]; expenses: { expense_id: number; date: string; person: string; category: string; notes: string; amount_cents: number }[]; hours_total: number; billed_hours_total: number; time_amount_cents: number; expense_amount_cents: number; total_cents: number }
+interface Invoice {
+  key: string; client_name: string; qbo_customer_name: string | null; month: string; sections: Section[]; total_cents: number; pushed: unknown;
+  memo: string; qbo_lines: QboLine[]; qbo_problems: string[]; qbo_txn_date: string;
+}
 
 function InvoicePreview({ month, invoiceKey, closed, onClose }: { month: string; invoiceKey: string; closed: boolean; onClose: () => void }) {
   const [refresh, setRefresh] = useState(0);
@@ -183,7 +187,7 @@ function InvoicePreview({ month, invoiceKey, closed, onClose }: { month: string;
             <section key={s.engagement_id}>
               <div className="mb-2 flex items-baseline justify-between border-b border-stone-200 pb-1">
                 <h4 className="font-semibold">{s.engagement_name}{s.po_code && <span className="font-normal text-stone-500"> ({s.po_code})</span>}</h4>
-                <span className="text-xs text-stone-500">{s.billing_model === 'fixed_fee' ? `Fixed fee ${money(s.monthly_fee_cents)}` : `Rounded up to ${s.rounding_minutes === 1 ? 'the minute' : `${s.rounding_minutes} min`}`}</span>
+                <span className="text-xs text-stone-500">{s.billing_model === 'fixed_fee' ? (s.fee_month ? `Fee for ${monthLabel(s.fee_month)}: ${money(s.monthly_fee_cents)}` : 'No fee on this invoice (outside the term)') : `Rounded up to ${s.rounding_minutes === 1 ? 'the minute' : `${s.rounding_minutes} min`}`}</span>
               </div>
               <Table>
                 <thead><tr><th>Date</th><th>Person</th><th>Work type / task</th><th>Notes</th><th className="text-right!">Hours</th><th className="text-right!">Billed</th><th className="text-right!">Rate</th><th className="text-right!">Amount</th>{!locked && <th />}</tr></thead>
@@ -219,9 +223,50 @@ function InvoicePreview({ month, invoiceKey, closed, onClose }: { month: string;
               </div>
             </section>
           ))}
+          <QboPreview inv={inv} locked={locked} onSaved={() => setRefresh((n) => n + 1)} />
         </div>
       )}
     </Modal>
+  );
+}
+
+/** The invoice exactly as it will be created in QuickBooks, plus the customer message. */
+function QboPreview({ inv, locked, onSaved }: { inv: Invoice; locked: boolean; onSaved: () => void }) {
+  const [memo, setMemo] = useState(inv.memo);
+  const { busy, run } = useAction();
+  useEffect(() => setMemo(inv.memo), [inv.memo]);
+  const usd = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+  return (
+    <section className="rounded-lg border border-stone-200 bg-stone-50 p-4">
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+        <h4 className="font-semibold">As it will appear in QuickBooks</h4>
+        <span className="text-xs text-stone-500">Invoice date {inv.qbo_txn_date}</span>
+      </div>
+      {inv.qbo_problems.map((p) => <p key={p} className="mb-2 text-sm text-amber-800">{p}</p>)}
+      <Table>
+        <thead><tr><th>Product/service</th><th>Description</th><th className="text-right!">Qty</th><th className="text-right!">Rate</th><th className="text-right!">Amount</th></tr></thead>
+        <tbody>
+          {inv.qbo_lines.map((l, i) => (
+            <tr key={i}>
+              <td className="whitespace-nowrap">{l.item}</td>
+              <td>{l.description}</td>
+              <td className="tabular text-right">{Number(l.qty.toFixed(7))}</td>
+              <td className="tabular text-right">{usd(l.rate)}</td>
+              <td className="tabular text-right">{usd(l.amount)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </Table>
+      <div className="mt-3">
+        <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-stone-500">Message on invoice</span>
+        <Textarea rows={2} value={memo} disabled={locked} onChange={(e) => setMemo(e.target.value)} placeholder="Shown to the client on the invoice" />
+        {!locked && memo !== inv.memo && (
+          <div className="mt-2 flex justify-end">
+            <Button size="sm" variant="primary" busy={busy} onClick={() => run(async () => { await api.put(`/monthend/${inv.month}/invoice/${inv.key}/memo`, { memo }); onSaved(); }, 'Message saved')}>Save message</Button>
+          </div>
+        )}
+      </div>
+    </section>
   );
 }
 

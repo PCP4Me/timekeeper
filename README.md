@@ -31,7 +31,8 @@ timekeeper/
 ├── vite.config.ts             Dev server proxies /api to wrangler dev
 ├── migrations/
 │   ├── 0001_initial.sql       D1 schema (applied with wrangler d1 migrations)
-│   └── 0002_calendar.sql      Meeting links on entries and remembered meeting mappings
+│   ├── 0002_calendar.sql      Meeting links on entries and remembered meeting mappings
+│   └── 0003_rates_reminders_invoices.sql  Person bill rates, default pay rate, reminder overrides, fee timing, invoice messages
 ├── seed/
 │   └── seed.sql               ABC Corp / Contract Negotiation / Redlining example data
 ├── worker/                    Cloudflare Worker (Hono)
@@ -75,8 +76,8 @@ All routes are under `/api` and need a signed-in user. Admin-only routes are mar
 | Timer | `GET /timer`, `POST /timer/start`, `PATCH /timer`, `POST /timer/stop`, `DELETE /timer` |
 | Expenses | `GET /expenses`, `POST /expenses` (JSON or multipart with `receipt`), `PATCH /expenses/:id`, `DELETE /expenses/:id`, `GET /expenses/:id/receipt` |
 | Reports | `GET /reports/time`, `GET /export/time.csv`; admin: `GET /export/time.json`, `/reports/margin`, `/reports/estimate`, `/reports/contractors` |
-| Admin | `/users`, `/pay-rates`, `/settings`, `/unlocks`, `/periods/:month/close`, `/periods/:month/reopen`, `/audit`, `/team`, `/dashboard`, `POST /admin/run-jobs` |
-| Month end (admin) | `GET /monthend/:month`, `GET /monthend/:month/invoice/:key`, `POST /monthend/:month/push`, `GET /monthend/:month/contractors`, `POST/DELETE /monthend/:month/contractors/:userId/approve` |
+| Admin | `/users`, `/pay-rates`, `/bill-rates`, `/settings`, `/unlocks`, `/periods/:month/close`, `/periods/:month/reopen`, `/audit`, `/team`, `/dashboard`, `POST /admin/run-jobs` |
+| Month end (admin) | `GET /monthend/:month`, `GET /monthend/:month/invoice/:key` (includes the QuickBooks lines), `PUT /monthend/:month/invoice/:key/memo`, `POST /monthend/:month/push`, `GET /monthend/:month/contractors`, `POST/DELETE /monthend/:month/contractors/:userId/approve` |
 | QuickBooks (admin) | `GET /qbo/connect`, `GET /qbo/callback`, `DELETE /qbo/connection`, `GET /qbo/customers`, `GET /qbo/items` |
 | Import (admin) | `POST /import/minutedock`, `GET/PUT /import/task-map`, `POST /import/pay-rate` |
 
@@ -193,26 +194,30 @@ To trigger the scheduled jobs locally, press "Run reminders and alerts now" on A
 
 D1 keeps 30 days of point-in-time history (`npx wrangler d1 time-travel restore timekeeper-db --timestamp=...`). The Worker also writes a JSON copy of every table to R2 at about 2 AM each night under `backups/`, and keeps 90 days of them.
 
-## Defaults chosen for the open questions
+## Decisions on the open questions
 
-The spec left seven questions open. The app ships with these defaults. Each one is a setting or a single value, so changing it later takes minutes.
+Marc answered the spec's open questions in December 2026. This is how the app reflects them.
 
-| Question | Default | Where to change it |
+| Question | Decision | Where it lives |
 |---|---|---|
-| Cutover month and MinuteDock renewal | Nothing in the code depends on it. Run one full month in both systems before cancelling. | Plan only |
-| QuickBooks item per work type, or one item | One default item for all time; a work type can have its own item if you want separate lines in QuickBooks reports | Admin > Settings, Admin > Work types |
-| Rounding limits in client contracts | New clients round each entry up to 15 minutes; imported clients bill exact minutes | Per client and per engagement |
-| Does Marc's time count as cost on fixed-fee work | Yes, at his pay rate for that client. With no rate set, his hours show as "missing pay rate" and cost is understated | Admin > Settings ("Admins' own time counts as cost"), and his pay rates on Admin > People |
-| Mileage rate | IRS 2026 business rate, 72.5 cents a mile | Admin > Settings |
-| Sending mailbox | Blank, so emails are logged and skipped until set | `MAIL_FROM` in `wrangler.toml` plus the Graph secrets |
-| Who owns the Cloudflare account and repo | Code in `PCP4Me/timekeeper`; Cloudflare account under Marc | Your call |
+| Cutover | January 2027 runs in parallel with MinuteDock; cancel once the invoices match | Plan only |
+| QuickBooks invoice layout | Same as MinuteDock. Each entry is an "Hours" line described as "4 Nov 2026 — Ashley Graham — ACO — notes", with exact hours as the quantity and the person's bill rate as the price. A retainer is one "On Retainer" line such as "Managed Care Contracting - SOW effective 9/1/2026 - December 2026 - month 4/12", billed a month in advance. Each invoice can carry a customer message | Admin > Settings (items and default message), Admin > People (bill rates), Admin > Clients (fee timing, start and end dates), Month end preview (message per invoice) |
+| Rounding limits in client contracts | None. Each client and engagement picks exact, 6 or 15 minutes | Admin > Clients |
+| Marc's time as cost | Counts, at $400 an hour | Admin > People (default pay rate) and Admin > Settings |
+| Mileage rate | IRS business rate, 72.5 cents a mile for 2026 | Admin > Settings |
+| Sending mailbox | timesheets@sevenya.com | `MAIL_FROM` in `wrangler.toml` plus the Graph secrets |
+| Reminder emails | Admins choose the time, days, subject and message; each person can have their own time and days or none. Default 4:30 PM Eastern, Monday to Friday | Admin > Settings, Admin > People |
+| Who owns it | Sevenya owns the Cloudflare account. Marc (with Claude) fixes it when it breaks | — |
 
 Other defaults worth knowing:
 
-- Company time zone is Eastern. The 4:30 PM reminder, the month close and "today" all follow it.
+- Company time zone is Eastern. Reminders, the month close and "today" all follow it.
+- Bill rate, most specific first: this person on this engagement, this person on this client, then the engagement and work type, the engagement, and the client.
+- Pay rate: this person on this engagement, then on this client, then their default pay rate.
 - An entry counts as late when it's saved more than 3 days after its work date.
 - A timer that runs past 10 hours emails its owner and is flagged at month end.
 - Alert recipients default to every admin. Thresholds are 75%, 90% and 100%. The pace alert waits until the 5th of the month.
 - Invoices can only be pushed once the month is closed. After closing, admins can still mark entries no-charge, write hours down and tidy notes from the review screen; changing hours, dates or categories needs the month reopened.
-- A fixed-fee invoice shows the fee as one line, followed by each entry's date, person, task, hours and notes as description lines with no amount.
-- A new pay rate applies to entries saved from then on. Admins can tick "re-price unbilled entries" to apply it to the current open month too.
+- Hourly invoices are dated the last day of the month. An invoice that only carries a retainer billed in advance is dated the day it's pushed.
+- MinuteDock's $0 "Out Of Scope Agency Payable" line is left off.
+- A new rate applies to entries saved from then on. Admins can tick "re-price unbilled entries" to apply it to the current open month too.
