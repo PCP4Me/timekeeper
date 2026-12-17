@@ -8,13 +8,14 @@
     "dev": "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "wrangler dev --port 8787",
     "dev:web": "vite",
-    "build": "tsc -b && vite build",
+    "build": "node scripts/check-migrations.mjs && tsc -b && vite build",
     "typecheck": "tsc -b",
-    "db:migrate:local": "wrangler d1 migrations apply timekeeper-db --local",
-    "db:seed:local": "wrangler d1 execute timekeeper-db --local --file=./seed/seed.sql",
-    "db:migrate:remote": "wrangler d1 migrations apply timekeeper-db --remote",
-    "db:seed:remote": "wrangler d1 execute timekeeper-db --remote --file=./seed/seed.sql",
-    "deploy": "npm run build && wrangler deploy"
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:seed:local": "wrangler d1 execute DB --local --file=./seed/seed.sql",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "db:seed:remote": "wrangler d1 execute DB --remote --file=./seed/seed.sql",
+    "deploy": "npm run build && wrangler deploy",
+    "check:migrations": "node scripts/check-migrations.mjs"
   },
   "dependencies": {
     "hono": "^4.13.24",

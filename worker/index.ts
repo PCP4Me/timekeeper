@@ -17,8 +17,15 @@ import { monthEndRoutes } from './routes/monthend';
 import { importRoutes } from './routes/import';
 import { calendarRoutes } from './routes/calendar';
 import { runScheduled } from './cron';
+import { ensureMigrated } from './lib/migrate';
 
 const app = new Hono<AppEnv>().basePath('/api');
+
+// Bring the database up to date before anything reads it (see lib/migrate.ts).
+app.use('*', async (c, next) => {
+  await ensureMigrated(c.env.DB);
+  return next();
+});
 
 app.get('/health', (c) => c.json({ ok: true }));
 
@@ -65,6 +72,6 @@ export default {
     return env.ASSETS.fetch(request);
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(runScheduled(env));
+    ctx.waitUntil(ensureMigrated(env.DB).then(() => runScheduled(env)));
   },
 } satisfies ExportedHandler<Env>;

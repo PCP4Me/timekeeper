@@ -16,12 +16,12 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
-# Created with: npx wrangler d1 create timekeeper-db
-# Created 2026-12-09 (eastern North America).
+# The database is "timekeeper-db" in Sevenya's Cloudflare account. No name or id here on
+# purpose: deploys come from GitHub (Workers Builds), whose token can't read D1, and with
+# only the binding, `wrangler deploy` keeps whatever database the live Worker already uses.
+# The Worker applies /migrations itself on its first request (worker/lib/migrate.ts).
 [[d1_databases]]
 binding = "DB"
-database_name = "timekeeper-db"
-database_id = "52392ac4-cfc2-44c4-a24b-7ab46f219f27"
 migrations_dir = "migrations"
 
 # Created with: npx wrangler r2 bucket create timekeeper-files

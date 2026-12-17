@@ -30,7 +30,7 @@ timekeeper/
 ├── index.html                 Vite entry
 ├── vite.config.ts             Dev server proxies /api to wrangler dev
 ├── migrations/
-│   ├── 0001_initial.sql       D1 schema (applied with wrangler d1 migrations)
+│   ├── 0001_initial.sql       D1 schema (the Worker applies new migrations itself)
 │   ├── 0002_calendar.sql      Meeting links on entries and remembered meeting mappings
 │   └── 0003_rates_reminders_invoices.sql  Person bill rates, default pay rate, reminder overrides, fee timing, invoice messages
 ├── seed/
@@ -85,7 +85,19 @@ The CSV export columns are `Date, Worker, Client, Engagement, Work Type, Task, H
 
 ## Deploying
 
-You need Node 20 or later and a Cloudflare account. Every command runs from the project folder.
+Sevenya's copy is already set up, and it updates itself: every push to `main` on GitHub
+triggers Cloudflare Workers Builds, which runs `npm run build` and then `npx wrangler deploy`.
+Watch a build under the Worker's Deployments tab in the Cloudflare dashboard. Nobody
+needs to run Terminal for an update.
+
+Database changes ride along. The Worker applies any new file in `migrations/` on its
+first request after a deploy (`worker/lib/migrate.ts`), recording it in the same
+`d1_migrations` table wrangler uses. A new migration has to be added to the list in that
+file; the build fails if it isn't. `wrangler.toml` names no database on purpose, so each
+deploy keeps the database the live Worker already uses.
+
+The steps below are for a brand-new install. You need Node 20 or later and a Cloudflare
+account. Every command runs from the project folder.
 
 ### 1. Install and sign in to Cloudflare
 
@@ -101,7 +113,9 @@ npx wrangler d1 create timekeeper-db
 npx wrangler r2 bucket create timekeeper-files
 ```
 
-Copy the `database_id` that the first command prints into `wrangler.toml`, replacing the zeros.
+For the very first deploy, add `database_name = "timekeeper-db"` and the `database_id`
+that the first command prints under `[[d1_databases]]` in `wrangler.toml`. After that
+first deploy you can take both lines out again.
 
 ### 3. Create the tables
 
