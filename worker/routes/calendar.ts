@@ -6,7 +6,7 @@
 import { Hono } from 'hono';
 import type { AppEnv, Env } from '../types';
 import { getSettings } from '../lib/settings';
-import { graphConfigured, graphToken } from '../lib/graph';
+import { GraphSetupError, graphConfigured, graphToken } from '../lib/graph';
 import { DATE_RE, fail } from '../lib/http';
 import { addDays, localToday, zonedParts } from '../lib/time';
 
@@ -99,8 +99,9 @@ calendarRoutes.get('/calendar', async (c) => {
   try {
     raw = await fetchDay(c.env, user.email, date, settings.timezone);
   } catch (err) {
-    const message = err instanceof CalendarError ? err.message : 'Outlook calendar could not be read right now.';
-    if (!(err instanceof CalendarError)) console.error('[calendar]', err);
+    const known = err instanceof CalendarError || err instanceof GraphSetupError;
+    const message = known ? (err as Error).message : 'Outlook calendar could not be read right now.';
+    if (!known) console.error('[calendar]', err);
     return c.json({ configured: true, date, events: [], error: message });
   }
 
