@@ -87,7 +87,7 @@ The CSV export columns are `Date, Worker, Client, Engagement, Work Type, Task, H
 
 Sevenya's copy is already set up, and it updates itself: every push to `main` on GitHub
 triggers Cloudflare Workers Builds, which runs `npm run build` and then `npx wrangler deploy`.
-Watch a build under the Worker's Deployments tab in the Cloudflare dashboard. Nobody
+Watch a build under the Worker's Deployments tab (or Settings > Builds) in the Cloudflare dashboard. Nobody
 needs to run Terminal for an update.
 
 Database changes ride along. The Worker applies any new file in `migrations/` on its
