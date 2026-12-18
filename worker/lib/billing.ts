@@ -145,7 +145,7 @@ export async function buildInvoices(db: D1Database, month: string, clientId?: nu
          JOIN clients c ON c.id = e.client_id
          JOIN work_types w ON w.id = te.work_type_id
          JOIN tasks t ON t.id = te.task_id
-        WHERE te.work_date BETWEEN ? AND ? AND te.source = 'app' ${clientFilter}
+        WHERE te.work_date BETWEEN ? AND ? AND (te.source = 'app' OR (te.status = 'open' AND te.invoice_id IS NULL)) ${clientFilter}
         ORDER BY c.name, e.name, te.work_date, u.name, te.id`,
     )
     .bind(...binds)

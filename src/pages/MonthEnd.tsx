@@ -10,7 +10,7 @@ interface ClientRow {
   hours: number; billed_hours: number; expense_cents: number; total_cents: number; warnings: string[]; entry_warnings: number;
   qbo_customer_id: string | null; pushed: { qbo_invoice_id: string | null; qbo_doc_number: string | null; pushed_at: string } | null;
 }
-interface Summary { month: string; closed: boolean; qbo_connected: boolean; clients: ClientRow[]; over_ceiling: { client: string; engagement: string; pct: number }[] }
+interface Summary { month: string; closed: boolean; qbo_connected: boolean; minutedock_invoiced: { entries: number; hours: number; hourly_cents: number } | null; clients: ClientRow[]; over_ceiling: { client: string; engagement: string; pct: number }[] }
 
 export default function MonthEnd() {
   const { me } = useApp();
@@ -71,6 +71,12 @@ export default function MonthEnd() {
       <ErrorNote error={error} />
       {tab === 'contractors' ? <ContractorCheck month={month} /> : loading && !data ? <Spinner /> : data && (
         <>
+          {data.minutedock_invoiced && (
+            <div className="mb-4 rounded border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">
+              MinuteDock already invoiced this month: {data.minutedock_invoiced.entries} entries, {data.minutedock_invoiced.hours} hours, {money(data.minutedock_invoiced.hourly_cents)} hourly.
+              Those entries aren't on the drafts below. Retainer fees listed here were most likely invoiced in MinuteDock too, so don't push them again. See Reports for the full month.
+            </div>
+          )}
           {data.over_ceiling.length > 0 && (
             <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
               Over ceiling or budget: {data.over_ceiling.map((o) => `${o.client} / ${o.engagement} (${o.pct}%)`).join(', ')}

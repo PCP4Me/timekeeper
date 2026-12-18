@@ -25,8 +25,21 @@ monthEndRoutes.get('/monthend/:month', async (c) => {
     getConnection(c.env),
   ]);
   const overCeiling = stats.filter((s) => s.pct_of_limit !== null && s.pct_of_limit > 100);
+  // Imported time MinuteDock already invoiced isn't on these drafts. Say so, so a pre-cutover
+  // month doesn't look empty (and nobody re-invoices it).
+  const md = await c.env.DB
+    .prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(te.minutes), 0) AS minutes,
+              COALESCE(SUM(CASE WHEN te.billable = 1 AND e.billing_model = 'hourly'
+                                THEN ROUND(te.bill_rate_cents * COALESCE(te.bill_minutes_override, te.minutes) / 60.0) END), 0) AS cents
+         FROM time_entries te JOIN engagements e ON e.id = te.engagement_id
+        WHERE te.source = 'minutedock' AND te.status = 'billed' AND substr(te.work_date, 1, 7) = ?`,
+    )
+    .bind(month)
+    .first<{ n: number; minutes: number; cents: number }>();
   return c.json({
     month,
+    minutedock_invoiced: md && md.n ? { entries: md.n, hours: Math.round(md.minutes / 6) / 10, hourly_cents: md.cents } : null,
     closed,
     qbo_connected: !!conn,
     clients: invoices.map((inv) => ({

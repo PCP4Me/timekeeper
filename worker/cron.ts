@@ -14,15 +14,15 @@ import { auditStmt } from './lib/audit';
 import { payRateSql } from './lib/rates';
 
 /**
- * Unbilled entries in open months that still have no pay rate (e.g. imported before the rate
- * was set) pick it up from People. Keeps payable and "My pay" from sitting at $0.
+ * Entries that still have no pay rate (e.g. imported before the rate was set) pick it up from
+ * People, in any month: pay is a cost figure only, so history gets accurate cost and margin.
+ * Bill amounts and invoices are never touched.
  */
 async function fillMissingPay(env: Env): Promise<void> {
   await env.DB
     .prepare(
       `UPDATE time_entries SET pay_rate_cents = ${payRateSql('time_entries.user_id', 'time_entries.engagement_id', 'time_entries.work_date')}
-        WHERE COALESCE(pay_rate_cents, 0) = 0 AND status = 'open'
-          AND substr(work_date, 1, 7) NOT IN (SELECT month FROM periods WHERE status = 'closed')
+        WHERE COALESCE(pay_rate_cents, 0) = 0
           AND ${payRateSql('time_entries.user_id', 'time_entries.engagement_id', 'time_entries.work_date')} > 0`,
     )
     .run();
