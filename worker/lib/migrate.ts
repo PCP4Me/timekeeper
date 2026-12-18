@@ -13,11 +13,13 @@
 import m0001 from '../../migrations/0001_initial.sql';
 import m0002 from '../../migrations/0002_calendar.sql';
 import m0003 from '../../migrations/0003_rates_reminders_invoices.sql';
+import m0004 from '../../migrations/0004_minutedock_settings.sql';
 
 export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0001_initial.sql', sql: m0001 },
   { name: '0002_calendar.sql', sql: m0002 },
   { name: '0003_rates_reminders_invoices.sql', sql: m0003 },
+  { name: '0004_minutedock_settings.sql', sql: m0004 },
 ];
 
 const TABLE = 'd1_migrations';

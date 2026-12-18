@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { api } from '../../api';
 import { useApp } from '../../state';
-import type { Catalog, Client, Engagement } from '../../types';
+import type { Catalog, Client, Engagement, TotalBudget } from '../../types';
 import { Badge, Button, Card, Checkbox, Empty, Field, Input, Modal, Select, Spinner, Table, useAction, useLoad } from '../../components/ui';
 import { centsToInput, money } from '../../format';
 
@@ -12,6 +12,8 @@ export default function Clients() {
   const { reloadCatalog } = useApp();
   const [refresh, setRefresh] = useState(0);
   const [cat] = useLoad(() => api.get<Catalog>('/catalog?all=1'), [refresh]);
+  const [budgets] = useLoad(() => api.get<TotalBudget[]>('/budgets/total').catch(() => [] as TotalBudget[]), [refresh]);
+  const usage = (scope: TotalBudget['scope'], id: number) => budgets?.find((b) => b.scope === scope && b.id === id);
   const [qboCustomers] = useLoad(() => api.get<{ id: string; name: string }[]>('/qbo/customers').catch(() => [] as { id: string; name: string }[]), []);
   const [editClient, setEditClient] = useState<Partial<Client> | null>(null);
   const [editEng, setEditEng] = useState<Partial<Engagement> | null>(null);
@@ -32,10 +34,18 @@ export default function Clients() {
         return (
           <Card
             key={c.id}
-            title={<span className="flex items-center gap-2">{c.name}{!c.active && <Badge>Inactive</Badge>}</span>}
+            title={
+              <span className="flex flex-wrap items-center gap-2">
+                {c.name}
+                {!c.active && <Badge>Inactive</Badge>}
+                {c.billable === 0 && <Badge>Not billable</Badge>}
+                {c.billing_reference && <span className="text-xs font-normal text-stone-500">{c.billing_reference}</span>}
+                <BudgetUse b={usage('client', c.id)} />
+              </span>
+            }
             actions={
               <>
-                <span className="text-xs text-stone-500">{money(c.bill_rate_cents)}/h · {ROUNDING.find((r) => r[0] === c.rounding_minutes)?.[1]} · {c.invoice_layout === 'combined' ? 'One invoice' : 'Invoice per engagement'} · QB: {c.qbo_customer_name ?? 'not linked'}</span>
+                <span className="text-xs text-stone-500">{money(c.bill_rate_cents)}/h · {ROUNDING.find((r) => r[0] === c.rounding_minutes)?.[1]} · {c.invoice_layout === 'combined' ? 'One invoice' : 'Invoice per engagement'} · QB: {c.qbo_customer_name ?? (c.qbo_customer_id ? `#${c.qbo_customer_id}` : 'not linked')}</span>
                 <Button size="sm" onClick={() => setEditClient(c)}>Edit client</Button>
                 <Button size="sm" onClick={() => setEditEng({ client_id: c.id, name: '', billing_model: 'hourly', active: 1 })}>Add engagement</Button>
               </>
@@ -47,7 +57,7 @@ export default function Clients() {
                 <tbody>
                   {engs.map((e) => (
                     <tr key={e.id}>
-                      <td className="font-medium">{e.name} {!e.active && <Badge>Inactive</Badge>}</td>
+                      <td className="font-medium">{e.name} {!e.active && <Badge>Inactive</Badge>} {e.billable === 0 && <Badge>Not billable</Badge>}</td>
                       <td>{e.po_code}</td>
                       <td>{e.billing_model === 'fixed_fee' ? <Badge tone="teal">Fixed {money(e.monthly_fee_cents)}/mo</Badge> : 'Hourly'}</td>
                       <td>{e.bill_rate_cents ? `${money(e.bill_rate_cents)}/h` : <span className="text-stone-400">client rate</span>}</td>
@@ -55,6 +65,7 @@ export default function Clients() {
                         {e.billing_model === 'fixed_fee'
                           ? `${e.target_margin_pct ?? 0}% margin, ceiling ${money(Math.round((e.monthly_fee_cents ?? 0) * (1 - (e.target_margin_pct ?? 0) / 100)))}`
                           : e.budget_cents ? `${money(e.budget_cents)}/mo` : e.budget_hours ? `${e.budget_hours} h/mo` : ''}
+                        <BudgetUse b={usage('engagement', e.id)} />
                       </td>
                       <td className="text-xs">{e.start_date ?? ''}{e.end_date ? ` to ${e.end_date}` : ''}</td>
                       <td className="text-right"><Button size="sm" variant="ghost" onClick={() => setEditEng(e)}>Edit</Button></td>
@@ -72,6 +83,13 @@ export default function Clients() {
   );
 }
 
+/** "$25,824 of $30,000 total (86%)", amber from 75%, red at 100%. */
+function BudgetUse({ b }: { b?: TotalBudget }) {
+  if (!b) return null;
+  const tone = b.pct >= 100 ? 'text-red-700' : b.pct >= 75 ? 'text-amber-700' : 'text-stone-500';
+  return <span className={`block text-xs font-normal ${tone}`}>{money(b.used_cents)} of {money(b.budget_cents)} total ({b.pct}%)</span>;
+}
+
 function ClientModal({ client, qboCustomers, onClose, onDone }: { client: Partial<Client>; qboCustomers: { id: string; name: string }[]; onClose: () => void; onDone: () => void }) {
   const [name, setName] = useState(client.name ?? '');
   const [rate, setRate] = useState(centsToInput(client.bill_rate_cents));
@@ -79,11 +97,16 @@ function ClientModal({ client, qboCustomers, onClose, onDone }: { client: Partia
   const [layout, setLayout] = useState(client.invoice_layout ?? 'combined');
   const [qbo, setQbo] = useState(client.qbo_customer_id ?? '');
   const [active, setActive] = useState(client.active !== 0);
+  const [billable, setBillable] = useState(client.billable !== 0);
+  const [email, setEmail] = useState(client.billing_email ?? '');
+  const [reference, setReference] = useState(client.billing_reference ?? '');
+  const [budgetTotal, setBudgetTotal] = useState(centsToInput(client.budget_total_cents));
   const { busy, run } = useAction();
   const save = () =>
     run(async () => {
       const cust = qboCustomers.find((q) => q.id === qbo);
-      const body = { name, bill_rate: rate, rounding_minutes: rounding, invoice_layout: layout, active, ...(qboCustomers.length || !qbo ? { qbo_customer_id: qbo || null, qbo_customer_name: cust?.name ?? null } : {}) };
+      const body = { name, bill_rate: rate, rounding_minutes: rounding, invoice_layout: layout, active, billable,
+        billing_email: email, billing_reference: reference, budget_total: budgetTotal || null, ...(qboCustomers.length || !qbo ? { qbo_customer_id: qbo || null, qbo_customer_name: cust?.name ?? null } : {}) };
       if (client.id) await api.patch(`/clients/${client.id}`, body);
       else await api.post('/clients', body);
       onDone();
@@ -112,7 +135,15 @@ function ClientModal({ client, qboCustomers, onClose, onDone }: { client: Partia
             </Select>
           ) : <Input value={client.qbo_customer_name ?? ''} disabled />}
         </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Billing email"><Input value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
+          <Field label="Billing reference" hint="e.g. a PO number"><Input value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
+        </div>
+        <Field label="Total budget ($)" hint="Optional. Lifetime billing across all engagements; admins get emails as it fills up.">
+          <Input inputMode="decimal" value={budgetTotal} onChange={(e) => setBudgetTotal(e.target.value)} />
+        </Field>
         <Checkbox label="Active (people can log time to it)" checked={active} onChange={setActive} />
+        <Checkbox label="Billable (new time starts out billable)" checked={billable} onChange={setBillable} />
         <div className="flex justify-end gap-2 pt-2">
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={!name.trim()} busy={busy} onClick={save}>Save</Button>
@@ -129,6 +160,7 @@ function EngagementModal({ eng, catalog, onClose, onDone }: { eng: Partial<Engag
     monthly_fee: centsToInput(eng.monthly_fee_cents), target_margin_pct: eng.target_margin_pct?.toString() ?? '20',
     shadow_rate: centsToInput(eng.shadow_rate_cents), budget_hours: eng.budget_hours?.toString() ?? '', budget: centsToInput(eng.budget_cents),
     start_date: eng.start_date ?? '', end_date: eng.end_date ?? '', fee_timing: eng.fee_timing ?? 'advance', active: eng.active !== 0,
+    budget_total: centsToInput(eng.budget_total_cents), billable: eng.billable !== 0,
   });
   const existing = catalog.engagement_work_types.filter((x) => x.engagement_id === eng.id);
   const [wts, setWts] = useState<Record<number, { on: boolean; rate: string }>>(() =>
@@ -144,7 +176,7 @@ function EngagementModal({ eng, catalog, onClose, onDone }: { eng: Partial<Engag
 
   const save = () =>
     run(async () => {
-      const body = { ...f, client_id: eng.client_id, rounding_minutes: f.rounding_minutes || null };
+      const body = { ...f, client_id: eng.client_id, rounding_minutes: f.rounding_minutes || null, budget_total: f.billing_model === 'hourly' ? f.budget_total || null : null };
       const saved = eng.id ? await api.patch<Engagement>(`/engagements/${eng.id}`, body) : await api.post<Engagement>('/engagements', body);
       await api.put(`/engagements/${saved.id}/work-types`, Object.entries(wts).filter(([, v]) => v.on).map(([id, v]) => ({ work_type_id: Number(id), bill_rate: v.rate || null })));
       onDone();
@@ -187,6 +219,7 @@ function EngagementModal({ eng, catalog, onClose, onDone }: { eng: Partial<Engag
               <Field label="Bill rate ($/h)" hint="Blank = client rate"><Input inputMode="decimal" value={f.bill_rate} onChange={(e) => set({ bill_rate: e.target.value })} /></Field>
               <Field label="Budget ($/month)" hint="Optional"><Input inputMode="decimal" value={f.budget} onChange={(e) => set({ budget: e.target.value })} /></Field>
               <Field label="or hours/month" hint="Optional"><Input inputMode="decimal" value={f.budget_hours} onChange={(e) => set({ budget_hours: e.target.value })} /></Field>
+              <Field label="Total budget ($)" hint="Optional, lifetime"><Input inputMode="decimal" value={f.budget_total} onChange={(e) => set({ budget_total: e.target.value })} /></Field>
             </div>
           )}
           <Field label="Rounding" hint="Blank = use the client's setting">
@@ -200,6 +233,7 @@ function EngagementModal({ eng, catalog, onClose, onDone }: { eng: Partial<Engag
             <Field label="End date"><Input type="date" value={f.end_date} onChange={(e) => set({ end_date: e.target.value })} /></Field>
           </div>
           <Checkbox label="Active" checked={f.active} onChange={(v) => set({ active: v })} />
+          <Checkbox label="Billable (new time starts out billable)" checked={f.billable} onChange={(v) => set({ billable: v })} />
         </div>
         <div>
           <h4 className="mb-2 text-xs font-medium uppercase tracking-wide text-stone-500">Work types offered{f.billing_model === 'hourly' && ' and optional rate overrides'}</h4>

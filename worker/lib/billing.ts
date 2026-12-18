@@ -411,3 +411,40 @@ export async function engagementStats(db: D1Database, month: string, settings: S
   }
   return [...map.values()].sort((a, b) => a.client_name.localeCompare(b.client_name) || a.engagement_name.localeCompare(b.engagement_name));
 }
+
+export interface TotalBudget {
+  scope: 'client' | 'engagement';
+  id: number;
+  client_name: string;
+  engagement_name: string | null;
+  budget_cents: number;
+  used_cents: number;
+  pct: number;
+}
+
+/**
+ * Lifetime budgets (MinuteDock's "total" budgets): everything billed hourly so far on a
+ * client or engagement against its budget, the way MinuteDock showed "budget progress".
+ */
+export async function totalBudgets(db: D1Database): Promise<TotalBudget[]> {
+  const billed = `CAST(ROUND(COALESCE(te.bill_minutes_override,
+                     ((te.minutes + COALESCE(e.rounding_minutes, c.rounding_minutes) - 1) / COALESCE(e.rounding_minutes, c.rounding_minutes))
+                       * COALESCE(e.rounding_minutes, c.rounding_minutes)) * te.bill_rate_cents / 60.0) AS INTEGER)`;
+  const { results } = await db
+    .prepare(
+      `SELECT 'engagement' AS scope, e.id, c.name AS client_name, e.name AS engagement_name, e.budget_total_cents AS budget_cents,
+              COALESCE((SELECT SUM(${billed}) FROM time_entries te WHERE te.engagement_id = e.id AND te.billable = 1), 0) AS used_cents
+         FROM engagements e JOIN clients c ON c.id = e.client_id
+        WHERE e.budget_total_cents > 0 AND e.billing_model = 'hourly'
+       UNION ALL
+       SELECT 'client', c.id, c.name, NULL, c.budget_total_cents,
+              COALESCE((SELECT SUM(${billed}) FROM time_entries te JOIN engagements e ON e.id = te.engagement_id
+                         WHERE e.client_id = c.id AND te.billable = 1 AND e.billing_model = 'hourly'), 0)
+         FROM clients c
+        WHERE c.budget_total_cents > 0`,
+    )
+    .all<Omit<TotalBudget, 'pct'>>();
+  return results
+    .map((r) => ({ ...r, pct: Math.round((r.used_cents / r.budget_cents) * 1000) / 10 }))
+    .sort((a, b) => b.pct - a.pct);
+}

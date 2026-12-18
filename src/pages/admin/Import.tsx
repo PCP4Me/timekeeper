@@ -109,6 +109,7 @@ export default function Import() {
   return (
     <div className="space-y-5">
       <MinuteDockApiImport onDone={() => setMapRefresh((n) => n + 1)} />
+      <MinuteDockSettingsImport />
       <Card title="Or: 1. Export a CSV from MinuteDock">
         <ol className="list-decimal space-y-1 pl-5 text-sm text-stone-700">
           <li>In MinuteDock open Reports, set the date range to cover all your history, and choose Download, then Time entries (CSV).</li>
@@ -342,6 +343,56 @@ function MinuteDockApiImport({ onDone }: { onDone: () => void }) {
           <ul className="max-h-40 overflow-auto rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
             {errors.slice(0, 200).map((e, i) => <li key={i}>{e}</li>)}
           </ul>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+/** Contacts, Projects and Tasks exports: settings the MinuteDock API doesn't expose. */
+function MinuteDockSettingsImport() {
+  const [result, setResult] = useState<{ counts: { clients: number; engagements: number; tasks: number; rates: number }; notes: string[] } | null>(null);
+  const [files, setFiles] = useState<string[]>([]);
+  const { reloadCatalog } = useApp();
+  const { busy, run } = useAction();
+
+  const onFiles = (list: FileList | null) =>
+    run(async () => {
+      if (!list?.length) return;
+      const body: Record<'contacts' | 'projects' | 'tasks', Record<string, string>[]> = { contacts: [], projects: [], tasks: [] };
+      const seen: string[] = [];
+      for (const file of Array.from(list)) {
+        const [head, ...rest] = parseCsv(await file.text());
+        if (!head) continue;
+        const kind = head.includes('Project Name') ? 'projects' : head.includes('Task Name') ? 'tasks' : head.includes('Contact Name') ? 'contacts' : null;
+        if (!kind) throw new Error(`${file.name} doesn't look like a MinuteDock Contacts, Projects or Tasks export`);
+        body[kind].push(...rest.filter((r) => r.some((v) => v.trim())).map((r) => Object.fromEntries(head.map((h, i) => [h.trim(), r[i] ?? '']))));
+        seen.push(`${file.name} (${kind})`);
+      }
+      setFiles(seen);
+      setResult(await api.post('/import/minutedock-settings', body));
+      await reloadCatalog();
+    }, 'MinuteDock settings applied');
+
+  return (
+    <Card title="Bring in MinuteDock client settings">
+      <div className="space-y-3 text-sm text-stone-700">
+        <p>
+          MinuteDock's API leaves out QuickBooks customer IDs, billing emails and references, budgets, per-person rates and which clients,
+          projects and tasks are non-billable. Its Contacts, Projects and Tasks exports have them. Run the import above first.
+        </p>
+        <ol className="list-decimal space-y-1 pl-5">
+          <li>In MinuteDock, export Contacts, Projects and Tasks as CSV (choose "all" where it asks).</li>
+          <li>Select all three files here at once. MinuteDock's settings replace what's in Timekeeper; running it twice is safe.</li>
+        </ol>
+        <Input type="file" multiple accept=".csv,text/csv" onChange={(e) => onFiles(e.target.files)} />
+        {busy && <Spinner />}
+        {result && (
+          <div className="space-y-2 rounded border border-stone-200 bg-stone-50 p-3">
+            <p>{files.join(', ')}</p>
+            <p>Updated {result.counts.clients} clients, {result.counts.engagements} engagements and {result.counts.tasks} tasks, and set {result.counts.rates} per-person bill rates.</p>
+            {result.notes.length > 0 && <ul className="list-disc pl-5 text-amber-800">{result.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
+          </div>
         )}
       </div>
     </Card>

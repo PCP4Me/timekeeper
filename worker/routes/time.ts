@@ -222,6 +222,17 @@ timeRoutes.get('/time/days', async (c) => {
 
 // ---------------------------------------------------------------- create / update / delete
 
+async function defaultBillable(db: D1Database, engagementId: number, taskId: number): Promise<0 | 1> {
+  const row = await db
+    .prepare(
+      `SELECT c.billable * e.billable * COALESCE((SELECT billable FROM tasks WHERE id = ?), 1) AS b
+         FROM engagements e JOIN clients c ON c.id = e.client_id WHERE e.id = ?`,
+    )
+    .bind(taskId, engagementId)
+    .first<{ b: number }>();
+  return row?.b === 0 ? 0 : 1;
+}
+
 timeRoutes.post('/time', async (c) => {
   const user = c.get('user');
   const body = await c.req.json<Record<string, unknown>>();
@@ -245,6 +256,8 @@ timeRoutes.post('/time', async (c) => {
   }
   const billRate = await resolveBillRate(c.env.DB, engagementId, workTypeId, ownerId);
   const payRate = await resolvePayRate(c.env.DB, ownerId, engagementId);
+  // Unless the entry says otherwise, it's billable only if its client, engagement and task are.
+  const billable = body.billable !== undefined ? bool01(body.billable, 1) : await defaultBillable(c.env.DB, engagementId, taskId);
 
   const row = await c.env.DB
     .prepare(
@@ -252,7 +265,7 @@ timeRoutes.post('/time', async (c) => {
                                  billable, bill_rate_cents, pay_rate_cents, is_late, calendar_event_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
     )
-    .bind(ownerId, workDate, engagementId, workTypeId, taskId, start, end, minutes, notes, bool01(body.billable, 1), billRate, payRate,
+    .bind(ownerId, workDate, engagementId, workTypeId, taskId, start, end, minutes, notes, billable, billRate, payRate,
       isLate(workDate, settings), calendarEventId)
     .first<EntryRecord>();
   await audit(c.env.DB, user.id, 'create', 'time_entry', row!.id, null, row, calendarEventId ? 'From Outlook meeting' : null);

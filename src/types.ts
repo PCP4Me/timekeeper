@@ -27,6 +27,10 @@ export interface Client {
   invoice_layout?: 'combined' | 'per_engagement';
   qbo_customer_id?: string | null;
   qbo_customer_name?: string | null;
+  billable?: number;
+  billing_email?: string | null;
+  billing_reference?: string | null;
+  budget_total_cents?: number | null;
 }
 
 export interface Engagement {
@@ -46,6 +50,8 @@ export interface Engagement {
   start_date?: string | null;
   end_date?: string | null;
   fee_timing?: 'advance' | 'arrears';
+  billable?: number;
+  budget_total_cents?: number | null;
 }
 
 export interface WorkType {
@@ -61,6 +67,17 @@ export interface Task {
   work_type_id: number;
   name: string;
   active: number;
+  billable?: number;
+}
+
+export interface TotalBudget {
+  scope: 'client' | 'engagement';
+  id: number;
+  client_name: string;
+  engagement_name: string | null;
+  budget_cents: number;
+  used_cents: number;
+  pct: number;
 }
 
 export interface Catalog {

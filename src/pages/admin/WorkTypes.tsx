@@ -57,9 +57,10 @@ function WorkTypeCard({ wt, catalog, items, showInactive, onChanged }: { wt: Wor
       <ul className="divide-y divide-stone-100 text-sm">
         {tasks.map((t) => (
           <li key={t.id} className="flex items-center justify-between py-1.5">
-            <span className={t.active ? '' : 'text-stone-400 line-through'}>{t.name}</span>
+            <span className={t.active ? '' : 'text-stone-400 line-through'}>{t.name} {t.billable === 0 && <Badge>Not billable</Badge>}</span>
             <span className="flex gap-1">
               <Button size="sm" variant="ghost" onClick={() => { const n = prompt('Rename task', t.name); if (n && n.trim() && n !== t.name) run(async () => { await api.patch(`/tasks/${t.id}`, { name: n }); onChanged(); }, 'Task renamed'); }}>Rename</Button>
+              <Button size="sm" variant="ghost" onClick={() => run(async () => { await api.patch(`/tasks/${t.id}`, { billable: t.billable === 0 }); onChanged(); }, t.billable === 0 ? 'Task is billable' : 'Task is not billable')}>{t.billable === 0 ? 'Make billable' : 'Make non-billable'}</Button>
               <Button size="sm" variant="ghost" onClick={() => run(async () => { await api.patch(`/tasks/${t.id}`, { active: !t.active }); onChanged(); })}>{t.active ? 'Deactivate' : 'Reactivate'}</Button>
             </span>
           </li>

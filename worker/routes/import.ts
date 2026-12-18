@@ -233,3 +233,169 @@ importRoutes.post('/import/pay-rate', async (c) => {
   await audit(c.env.DB, actor.id, 'history_pay_rate', 'time_entry', null, null, { userId, clientId, engagementId, from, to, rate, rows: res.meta.changes });
   return c.json({ updated: res.meta.changes });
 });
+
+type CsvRow = Record<string, string>;
+
+/** "200.00" -> 20000; blank -> null. */
+function csvCents(v: string | undefined): number | null {
+  const s = (v ?? '').replace(/[$,\s]/g, '');
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? Math.round(n * 100) : null;
+}
+const csvBool = (v: string | undefined) => (v ?? '').trim().toLowerCase() !== 'false';
+
+/** Per-person rate columns, e.g. "Contact Billing Rate: Ashley Graham" -> [["Ashley Graham", 22000]]. */
+function personRates(row: CsvRow, prefix: string): [string, number][] {
+  const out: [string, number][] = [];
+  for (const [k, v] of Object.entries(row)) {
+    if (!k.startsWith(prefix)) continue;
+    const cents = csvCents(v);
+    if (cents !== null) out.push([k.slice(prefix.length).trim(), cents]);
+  }
+  return out;
+}
+
+/**
+ * MinuteDock's Contacts, Projects and Tasks exports carry settings its API doesn't:
+ * QuickBooks customer IDs, billing emails and references, budgets, per-person rates and
+ * billable flags. Applied on top of the history import; MinuteDock's settings win.
+ */
+importRoutes.post('/import/minutedock-settings', async (c) => {
+  const actor = c.get('user');
+  const b = await c.req.json<{ contacts?: CsvRow[]; projects?: CsvRow[]; tasks?: CsvRow[] }>();
+  const db = c.env.DB;
+  const notes: string[] = [];
+  const counts = { clients: 0, engagements: 0, tasks: 0, rates: 0 };
+
+  const clients = new Map(
+    (await db.prepare('SELECT id, name FROM clients').all<{ id: number; name: string }>()).results.map((r) => [r.name.trim().toLowerCase(), r.id]),
+  );
+  const engagements = new Map(
+    (await db.prepare('SELECT id, client_id, name FROM engagements').all<{ id: number; client_id: number; name: string }>()).results.map((r) => [
+      `${r.client_id}|${r.name.trim().toLowerCase()}`,
+      r.id,
+    ]),
+  );
+  const users = new Map(
+    (await db.prepare('SELECT id, name FROM users').all<{ id: number; name: string }>()).results.map((r) => [r.name.trim().toLowerCase(), r.id]),
+  );
+  const stmts: D1PreparedStatement[] = [];
+  const unknownPeople = new Set<string>();
+
+  const rate = (userName: string, clientId: number, engagementId: number | null, cents: number) => {
+    const userId = users.get(userName.toLowerCase());
+    if (!userId) return void unknownPeople.add(userName);
+    stmts.push(
+      engagementId === null
+        ? db.prepare(
+            `INSERT INTO bill_rates (user_id, client_id, engagement_id, rate_cents) VALUES (?, ?, NULL, ?)
+             ON CONFLICT (user_id, client_id) WHERE engagement_id IS NULL DO UPDATE SET rate_cents = excluded.rate_cents`,
+          ).bind(userId, clientId, cents)
+        : db.prepare(
+            `INSERT INTO bill_rates (user_id, client_id, engagement_id, rate_cents) VALUES (?, ?, ?, ?)
+             ON CONFLICT (user_id, client_id, engagement_id) DO UPDATE SET rate_cents = excluded.rate_cents`,
+          ).bind(userId, clientId, engagementId, cents),
+    );
+    counts.rates++;
+  };
+
+  for (const r of b.contacts ?? []) {
+    const name = (r['Contact Name'] ?? '').trim();
+    const clientId = clients.get(name.toLowerCase());
+    if (!clientId) {
+      if (name) notes.push(`Client "${name}" isn't in Timekeeper, so its settings were skipped.`);
+      continue;
+    }
+    const budget = csvCents(r['Contact Budget']);
+    const budgetKind = `${r['Contact Budget Type'] ?? ''}/${r['Contact Budget Frequency'] ?? ''}`;
+    if (budget && budgetKind !== 'billable/total') notes.push(`${name}: a ${budgetKind} budget isn't supported for clients, so it wasn't brought in.`);
+    stmts.push(
+      db
+        .prepare(
+          `UPDATE clients SET
+             qbo_customer_name = CASE WHEN qbo_customer_id IS NULL AND NULLIF(?, '') IS NOT NULL THEN name ELSE qbo_customer_name END,
+             qbo_customer_id   = COALESCE(NULLIF(?, ''), qbo_customer_id),
+             billing_email     = COALESCE(NULLIF(?, ''), billing_email),
+             billing_reference = COALESCE(NULLIF(?, ''), billing_reference),
+             bill_rate_cents   = COALESCE(?, bill_rate_cents),
+             budget_total_cents = COALESCE(?, budget_total_cents),
+             billable = ?
+           WHERE id = ?`,
+        )
+        .bind(
+          (r['Contact QuickBooks ID'] ?? '').trim(),
+          (r['Contact QuickBooks ID'] ?? '').trim(),
+          (r['Contact Email'] ?? '').trim(),
+          (r['Contact Billing Reference'] ?? '').trim(),
+          csvCents(r['Contact Billing Rate']),
+          budgetKind === 'billable/total' ? budget : null,
+          csvBool(r['Contact Billable?']) ? 1 : 0,
+          clientId,
+        ),
+    );
+    counts.clients++;
+    for (const [person, cents] of personRates(r, 'Contact Billing Rate:')) rate(person, clientId, null, cents);
+  }
+
+  for (const r of b.projects ?? []) {
+    const clientName = (r['Contact Name'] ?? '').trim();
+    const projectName = (r['Project Name'] ?? '').trim();
+    const clientId = clients.get(clientName.toLowerCase());
+    const engagementId = clientId ? engagements.get(`${clientId}|${projectName.toLowerCase()}`) : undefined;
+    if (!clientId || !engagementId) {
+      if (projectName) notes.push(`Project "${clientName} / ${projectName}" isn't in Timekeeper, so its settings were skipped.`);
+      continue;
+    }
+    const budget = r['Project Budget'] ? Number(r['Project Budget']) : null;
+    const kind = `${r['Project Budget Type'] ?? ''}/${r['Project Budget Frequency'] ?? ''}`;
+    let hoursMonthly: number | null = null;
+    let centsMonthly: number | null = null;
+    let centsTotal: number | null = null;
+    if (budget && Number.isFinite(budget)) {
+      if (kind === 'hours/monthly') hoursMonthly = budget;
+      else if (kind === 'billable/monthly') centsMonthly = Math.round(budget * 100);
+      else if (kind === 'billable/total') centsTotal = Math.round(budget * 100);
+      else notes.push(`${clientName} / ${projectName}: a ${kind} budget isn't supported yet, so it wasn't brought in.`);
+    }
+    stmts.push(
+      db
+        .prepare(
+          `UPDATE engagements SET
+             po_code = COALESCE(NULLIF(?, ''), po_code),
+             bill_rate_cents = COALESCE(?, bill_rate_cents),
+             budget_hours = COALESCE(?, budget_hours),
+             budget_cents = COALESCE(?, budget_cents),
+             budget_total_cents = COALESCE(?, budget_total_cents),
+             billable = ?,
+             active = ?
+           WHERE id = ?`,
+        )
+        .bind(
+          (r['Project Billing Reference'] ?? '').trim(),
+          csvCents(r['Project Billing Rate']),
+          hoursMonthly,
+          centsMonthly,
+          centsTotal,
+          csvBool(r['Project Billable?']) ? 1 : 0,
+          (r['Project Archived?'] ?? '').trim().toLowerCase() === 'true' ? 0 : 1,
+          engagementId,
+        ),
+    );
+    counts.engagements++;
+    for (const [person, cents] of personRates(r, 'Project Billing Rate:')) rate(person, clientId, engagementId, cents);
+  }
+
+  for (const r of b.tasks ?? []) {
+    const name = (r['Task Name'] ?? '').trim();
+    if (!name) continue;
+    // Imported tasks carry MinuteDock's name; multi-tag entries became "A + B" and stay billable.
+    stmts.push(db.prepare('UPDATE tasks SET billable = ? WHERE name = ? COLLATE NOCASE').bind(csvBool(r['Task Billable?']) ? 1 : 0, name));
+    counts.tasks++;
+  }
+
+  for (let i = 0; i < stmts.length; i += 100) await db.batch(stmts.slice(i, i + 100));
+  if (unknownPeople.size) notes.push(`No one in People is named ${[...unknownPeople].join(', ')}, so their rates were skipped.`);
+  await audit(db, actor.id, 'import', 'minutedock-settings', null, null, { counts, notes });
+  return c.json({ counts, notes });
+});

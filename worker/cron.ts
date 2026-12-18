@@ -5,7 +5,7 @@
 import type { Env } from './types';
 import { getSettings, type Settings } from './lib/settings';
 import { emailLayout, escapeHtml, sendOnce } from './lib/email';
-import { engagementStats } from './lib/billing';
+import { engagementStats, totalBudgets } from './lib/billing';
 import { dollars } from './lib/money';
 import { isWeekday, monthOf, previousMonth, zonedParts } from './lib/time';
 import { auditStmt } from './lib/audit';
@@ -18,6 +18,7 @@ export async function runScheduled(env: Env, at = new Date()): Promise<void> {
     ['daily-reminders', () => dailyReminders(env, settings, local)],
     ['long-timers', () => longTimers(env, settings)],
     ['margin-alerts', () => marginAlerts(env, settings, local.date)],
+    ['total-budget-alerts', () => totalBudgetAlerts(env, settings)],
     ['backup', () => nightlyBackup(env, local)],
   ];
   // Run each job independently so one failure never blocks the others.
@@ -153,8 +154,26 @@ async function marginAlerts(env: Env, settings: Settings, today: string): Promis
   }
 }
 
+/** Lifetime budgets: one email per threshold, ever, per client or engagement. */
+async function totalBudgetAlerts(env: Env, settings: Settings): Promise<void> {
+  const to = await adminRecipients(env, settings);
+  for (const b of await totalBudgets(env.DB)) {
+    const label = b.engagement_name ? `${b.client_name} / ${b.engagement_name}` : b.client_name;
+    // Only the highest threshold passed, so a budget found already over doesn't send three emails.
+    const t = [...settings.alert_thresholds].reverse().find((x) => b.pct >= x);
+    if (t !== undefined) {
+      await sendOnce(env, 'margin_threshold', `total:${b.scope}:${b.id}:${b.budget_cents}:${t}`, to,
+        `Timekeeper: ${label} at ${b.pct}% of its total budget`,
+        emailLayout(`${escapeHtml(label)} passed ${t}% of its total budget`,
+          `<p>Billed so far: <b>${dollars(b.used_cents)}</b> of a total budget of <b>${dollars(b.budget_cents)}</b> (${b.pct}%).</p>`,
+          `${env.APP_URL}/#/admin/clients`));
+    }
+  }
+}
+
 const BACKUP_TABLES = ['users', 'clients', 'engagements', 'work_types', 'tasks', 'engagement_work_types', 'pay_rates', 'time_entries',
-  'expenses', 'periods', 'unlocks', 'invoices', 'contractor_approvals', 'settings', 'audit_log', 'import_task_map'];
+  'expenses', 'periods', 'unlocks', 'invoices', 'contractor_approvals', 'settings', 'audit_log', 'import_task_map',
+  'bill_rates', 'calendar_mappings', 'invoice_memos'];
 
 /** Nightly JSON export of every table to R2 at about 2 AM local time. Keeps 90 days. */
 async function nightlyBackup(env: Env, local: ReturnType<typeof zonedParts>): Promise<void> {

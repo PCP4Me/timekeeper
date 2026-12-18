@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { requireAdmin } from '../auth';
 import { audit, auditStmt } from '../lib/audit';
+import { totalBudgets } from '../lib/billing';
 import { bool01, DATE_RE, dollarsToCents, fail, optNum, optStr, reqStr, toInt } from '../lib/http';
 
 export const catalogRoutes = new Hono<AppEnv>();
@@ -30,13 +31,13 @@ catalogRoutes.get('/catalog', async (c) => {
     });
   }
   const [clients, engagements, workTypes, tasks, ewt] = await db.batch([
-    db.prepare('SELECT id, name, active FROM clients WHERE active = 1 ORDER BY name'),
+    db.prepare('SELECT id, name, active, billable FROM clients WHERE active = 1 ORDER BY name'),
     db.prepare(
-      `SELECT e.id, e.client_id, e.name, e.po_code, e.billing_model, e.active FROM engagements e
+      `SELECT e.id, e.client_id, e.name, e.po_code, e.billing_model, e.active, e.billable FROM engagements e
          JOIN clients c ON c.id = e.client_id AND c.active = 1 WHERE e.active = 1 ORDER BY e.name`,
     ),
     db.prepare('SELECT id, name, active FROM work_types WHERE active = 1 ORDER BY name'),
-    db.prepare('SELECT id, work_type_id, name, active FROM tasks WHERE active = 1 ORDER BY name'),
+    db.prepare('SELECT id, work_type_id, name, active, billable FROM tasks WHERE active = 1 ORDER BY name'),
     db.prepare('SELECT engagement_id, work_type_id FROM engagement_work_types'),
   ]);
   return c.json({
@@ -46,6 +47,9 @@ catalogRoutes.get('/catalog', async (c) => {
 });
 
 // ------------------------------------------------------------------ clients
+
+/** Lifetime budgets and how much of each has been billed. */
+catalogRoutes.get('/budgets/total', requireAdmin, async (c) => c.json(await totalBudgets(c.env.DB)));
 
 const ROUNDING = [1, 6, 15];
 
@@ -82,10 +86,18 @@ catalogRoutes.patch('/clients/:id', requireAdmin, async (c) => {
   if (b.qbo_customer_id !== undefined) next.qbo_customer_id = b.qbo_customer_id ? String(b.qbo_customer_id) : null;
   if (b.qbo_customer_name !== undefined) next.qbo_customer_name = b.qbo_customer_name ? String(b.qbo_customer_name) : null;
   if (b.active !== undefined) next.active = bool01(b.active, 1);
+  if (b.billable !== undefined) next.billable = bool01(b.billable, 1);
+  if (b.billing_email !== undefined) next.billing_email = optStr(b.billing_email, 500) || null;
+  if (b.billing_reference !== undefined) next.billing_reference = optStr(b.billing_reference, 200) || null;
+  if (b.budget_total !== undefined) next.budget_total_cents = dollarsToCents(b.budget_total, 'Total budget');
   await c.env.DB.batch([
     c.env.DB
-      .prepare('UPDATE clients SET name = ?, bill_rate_cents = ?, rounding_minutes = ?, invoice_layout = ?, qbo_customer_id = ?, qbo_customer_name = ?, active = ? WHERE id = ?')
-      .bind(next.name, next.bill_rate_cents, next.rounding_minutes, next.invoice_layout, next.qbo_customer_id, next.qbo_customer_name, next.active, id),
+      .prepare(
+        `UPDATE clients SET name = ?, bill_rate_cents = ?, rounding_minutes = ?, invoice_layout = ?, qbo_customer_id = ?, qbo_customer_name = ?, active = ?,
+                            billable = ?, billing_email = ?, billing_reference = ?, budget_total_cents = ? WHERE id = ?`,
+      )
+      .bind(next.name, next.bill_rate_cents, next.rounding_minutes, next.invoice_layout, next.qbo_customer_id, next.qbo_customer_name, next.active,
+        next.billable, next.billing_email, next.billing_reference, next.budget_total_cents, id),
     auditStmt(c.env.DB, user.id, 'update', 'client', id, before, next),
   ]);
   return c.json(next);
@@ -117,6 +129,8 @@ function engagementFields(b: Record<string, unknown>, base: Record<string, unkno
   if (b.shadow_rate !== undefined) next.shadow_rate_cents = dollarsToCents(b.shadow_rate, 'Shadow rate');
   if (b.budget_hours !== undefined) next.budget_hours = optNum(b.budget_hours, 'Budget hours');
   if (b.budget !== undefined) next.budget_cents = dollarsToCents(b.budget, 'Budget');
+  if (b.budget_total !== undefined) next.budget_total_cents = dollarsToCents(b.budget_total, 'Total budget');
+  if (b.billable !== undefined) next.billable = bool01(b.billable, 1);
   for (const k of ['start_date', 'end_date'] as const) {
     if (b[k] !== undefined) {
       const v = b[k] ? String(b[k]) : null;
@@ -136,11 +150,13 @@ function engagementFields(b: Record<string, unknown>, base: Record<string, unkno
 const ENGAGEMENT_DEFAULTS = {
   po_code: null, billing_model: 'hourly', bill_rate_cents: null, rounding_minutes: null, monthly_fee_cents: null,
   target_margin_pct: null, shadow_rate_cents: null, budget_hours: null, budget_cents: null, start_date: null, end_date: null, fee_timing: 'advance', active: 1,
+  budget_total_cents: null, billable: 1,
 };
 
 async function writeEngagement(db: D1Database, id: number | null, e: Record<string, unknown>) {
   const cols = ['client_id', 'name', 'po_code', 'billing_model', 'bill_rate_cents', 'rounding_minutes', 'monthly_fee_cents',
-    'target_margin_pct', 'shadow_rate_cents', 'budget_hours', 'budget_cents', 'start_date', 'end_date', 'active'];
+    'target_margin_pct', 'shadow_rate_cents', 'budget_hours', 'budget_cents', 'start_date', 'end_date', 'active',
+    'budget_total_cents', 'billable'];
   const vals = cols.map((k) => e[k] ?? null);
   if (id === null) {
     return db.prepare(`INSERT INTO engagements (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING *`).bind(...vals).first();
@@ -253,11 +269,12 @@ catalogRoutes.patch('/tasks/:id', requireAdmin, async (c) => {
   const next = { ...before };
   if (b.name !== undefined) next.name = reqStr(b.name, 'Task name', 200);
   if (b.active !== undefined) next.active = bool01(b.active, 1);
+  if (b.billable !== undefined) next.billable = bool01(b.billable, 1);
   const stmts = [
-    c.env.DB.prepare('UPDATE tasks SET name = ?, work_type_id = ?, active = ? WHERE id = ?'),
+    c.env.DB.prepare('UPDATE tasks SET name = ?, work_type_id = ?, active = ?, billable = ? WHERE id = ?'),
   ];
   if (b.work_type_id !== undefined) next.work_type_id = toInt(b.work_type_id, 'work type');
-  stmts[0] = stmts[0].bind(next.name, next.work_type_id, next.active, id);
+  stmts[0] = stmts[0].bind(next.name, next.work_type_id, next.active, next.billable, id);
   // Moving a task to another work type moves its open entries with it, so reports stay consistent.
   if (next.work_type_id !== before.work_type_id) {
     stmts.push(c.env.DB.prepare("UPDATE time_entries SET work_type_id = ? WHERE task_id = ? AND status = 'open'").bind(next.work_type_id, id));

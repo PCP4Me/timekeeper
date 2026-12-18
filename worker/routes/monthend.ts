@@ -169,7 +169,7 @@ export function qboLines(inv: InvoiceModel, settings: Settings): { lines: QboInv
   for (const { l, sec } of hourly) {
     const item = l.qbo_item_id ?? settings.qbo_default_item_id;
     if (!item) problems.add(`Pick the QuickBooks item for hours (e.g. "Hours") under Admin > Settings`);
-    add(`${mdDate(l.date)} — ${l.person} — ${sec.engagement_name} — ${l.notes.trim() || l.task}`, item, qboQty(l.billed_minutes), l.rate_cents, l.amount_cents, l.date);
+    add(`${mdDate(l.date)} — ${l.person} — ${engPart(sec.engagement_name)}${l.notes.trim() || l.task}`, item, qboQty(l.billed_minutes), l.rate_cents, l.amount_cents, l.date);
   }
 
   const expenses = inv.sections.flatMap((sec) => sec.expenses.map((x) => ({ x, sec }))).sort((a, b) => a.x.date.localeCompare(b.x.date));
@@ -177,9 +177,14 @@ export function qboLines(inv: InvoiceModel, settings: Settings): { lines: QboInv
     const item = settings.qbo_expense_item_id ?? settings.qbo_default_item_id;
     if (!item) problems.add('Pick a QuickBooks item for rebillable expenses under Admin > Settings');
     const category = x.category.charAt(0).toUpperCase() + x.category.slice(1);
-    add(`${mdDate(x.date)} — ${x.person} — ${sec.engagement_name} — ${category}${x.notes ? `: ${x.notes}` : ''}`, item, 1, x.amount_cents, x.amount_cents, x.date);
+    add(`${mdDate(x.date)} — ${x.person} — ${engPart(sec.engagement_name)}${category}${x.notes ? `: ${x.notes}` : ''}`, item, 1, x.amount_cents, x.amount_cents, x.date);
   }
   return { lines, preview, problems: [...problems] };
+}
+
+/** MinuteDock left the project out of a line when there was none; imports file those under "General". */
+function engPart(name: string): string {
+  return name.trim().toLowerCase() === 'general' ? '' : `${name} — `;
 }
 
 /** Hourly work and arrears fees are dated the last day of the month; an advance-only retainer invoice is dated the day it's pushed. */
