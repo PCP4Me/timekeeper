@@ -232,6 +232,31 @@ catalogRoutes.patch('/engagements/:id', requireAdmin, async (c) => {
   return c.json(row);
 });
 
+/** Delete an engagement that was never used (no time, expenses, invoices or running timer). */
+catalogRoutes.delete('/engagements/:id', requireAdmin, async (c) => {
+  const user = c.get('user');
+  const id = toInt(c.req.param('id'), 'id');
+  const before = await c.env.DB.prepare('SELECT * FROM engagements WHERE id = ?').bind(id).first();
+  if (!before) fail(404, 'Engagement not found');
+  const used = await c.env.DB
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM time_entries WHERE engagement_id = ?1) + (SELECT COUNT(*) FROM expenses WHERE engagement_id = ?1)
+            + (SELECT COUNT(*) FROM invoices WHERE engagement_id = ?1) + (SELECT COUNT(*) FROM timers WHERE engagement_id = ?1) AS n`,
+    )
+    .bind(id)
+    .first<{ n: number }>();
+  if ((used?.n ?? 0) > 0) fail(409, 'This engagement has time, expenses or invoices on it, so it can only be turned off');
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM engagement_work_types WHERE engagement_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM pay_rates WHERE engagement_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM bill_rates WHERE engagement_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM calendar_mappings WHERE engagement_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM engagements WHERE id = ?').bind(id),
+    auditStmt(c.env.DB, user.id, 'delete', 'engagement', id, before, null),
+  ]);
+  return c.json({ ok: true });
+});
+
 /** Replace the work types offered on an engagement, with optional bill rate overrides. */
 catalogRoutes.put('/engagements/:id/work-types', requireAdmin, async (c) => {
   const user = c.get('user');

@@ -258,9 +258,14 @@ function EngagementModal({ eng, catalog, onClose, onDone }: { eng: Partial<Engag
           </div>
         </div>
       </div>
-      <div className="mt-5 flex justify-end gap-2">
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" disabled={!f.name.trim()} busy={busy} onClick={save}>Save engagement</Button>
+      <div className="mt-5 flex justify-between gap-2">
+        {eng.id ? (
+          <Button variant="danger" title="Only for an engagement with no time, expenses or invoices. Otherwise turn it off." onClick={() => confirm(`Delete ${eng.name}? This only works if no time was ever logged to it.`) && run(async () => { await api.del(`/engagements/${eng.id}`); onDone(); }, 'Engagement deleted')}>Delete</Button>
+        ) : <span />}
+        <span className="flex gap-2">
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={!f.name.trim()} busy={busy} onClick={save}>Save engagement</Button>
+        </span>
       </div>
     </Modal>
   );

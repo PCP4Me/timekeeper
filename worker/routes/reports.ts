@@ -140,6 +140,7 @@ async function feeMonths(db: D1Database, f: Filters): Promise<FeeMonth[]> {
       `SELECT e.id AS engagement_id, c.id AS client_id, c.name AS client, e.name AS engagement, e.monthly_fee_cents, e.start_date, e.end_date
          FROM engagements e JOIN clients c ON c.id = e.client_id
         WHERE e.billing_model = 'fixed_fee' AND e.monthly_fee_cents > 0
+          AND (e.active = 1 OR EXISTS (SELECT 1 FROM time_entries t WHERE t.engagement_id = e.id))
           AND (? IS NULL OR c.id = ?) AND (? IS NULL OR e.id = ?)`,
     )
     .bind(f.client_id, f.client_id, f.engagement_id, f.engagement_id)
@@ -276,7 +277,8 @@ reportRoutes.get('/reports/margin', requireAdmin, async (c) => {
   const f = readFilters(c, user, localToday(settings.timezone));
   const rows = await fetchRows(c.env.DB, { ...f, user_id: null });
   const fees = await c.env.DB
-    .prepare("SELECT id, monthly_fee_cents FROM engagements WHERE billing_model = 'fixed_fee'")
+    .prepare(`SELECT id, monthly_fee_cents FROM engagements e WHERE billing_model = 'fixed_fee'
+               AND (active = 1 OR EXISTS (SELECT 1 FROM time_entries t WHERE t.engagement_id = e.id))`)
     .all<{ id: number; monthly_fee_cents: number }>();
   const feeOf = new Map(fees.results.map((e) => [e.id, e.monthly_fee_cents]));
   const map = new Map<string, { month: string; engagement_id: number; client: string; engagement: string; billing_model: string; hours: number; billed_cents: number; cost_cents: number; missing_pay_rate: boolean }>();
