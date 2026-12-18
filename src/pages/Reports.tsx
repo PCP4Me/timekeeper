@@ -2,7 +2,8 @@
 import { useMemo, useState } from 'react';
 import { api, qs } from '../api';
 import { useApp } from '../state';
-import type { User } from '../types';
+import type { Entry, User } from '../types';
+import { EditEntryModal } from './Track';
 import { Badge, Button, Card, Empty, ErrorNote, Field, Input, Select, Spinner, Stat, Table, cx, useLoad } from '../components/ui';
 import { hrs, money, monthBounds, monthLabel, shiftMonth } from '../format';
 
@@ -116,7 +117,7 @@ function FilterBar({ f, set, people = true }: { f: Filters; set: (p: Partial<Fil
 
 // ------------------------------------------------------------------ time report
 
-interface TimeRow { id: number; work_date: string; worker: string; client: string; engagement: string; work_type: string; task: string; minutes: number; billed_minutes?: number; amount_cents?: number; cost_cents: number; notes: string; status: string; source: string }
+interface TimeRow { id: number; user_id: number; work_date: string; worker: string; client: string; engagement: string; work_type: string; task: string; minutes: number; billed_minutes?: number; amount_cents?: number; cost_cents: number; notes: string; status: string; source: string }
 interface Group { key: string; label: string; minutes: number; billed_minutes?: number; amount_cents?: number; fee_cents?: number; cost_cents: number; payable_cents?: number; net_cents?: number; entries: number }
 interface Money { hourly_cents: number; fee_cents: number; fees_included: boolean; billable_cents: number; payable_cents: number; net_cents: number; net_pct: number | null; missing_pay_hours: number }
 
@@ -125,10 +126,18 @@ function TimeReport() {
   const [f, set] = useFilters();
   const [groupBy, setGroupBy] = useState('client');
   const query = qs({ ...f, group_by: groupBy });
+  const [refresh, setRefresh] = useState(0);
+  const [editing, setEditing] = useState<Entry | null>(null);
   const [data, error, , loading] = useLoad(
     () => api.get<{ totals: { minutes: number; billed_minutes?: number; amount_cents?: number; cost_cents: number }; money?: Money; groups: Group[]; rows: TimeRow[]; truncated: boolean }>(`/reports/time${query}`),
-    [query],
+    [query, refresh],
   );
+  // Admins can fix an entry straight from the report (e.g. imported time with the wrong client).
+  const openEntry = async (r: TimeRow) => {
+    const res = await api.get<{ entries: Entry[] }>(`/time${qs({ from: r.work_date, to: r.work_date, user_id: String(r.user_id) })}`);
+    const entry = res.entries.find((e) => e.id === r.id);
+    if (entry) setEditing(entry);
+  };
   const exportQs = qs({ ...f });
 
   return (
@@ -210,7 +219,7 @@ function TimeReport() {
           <Card title={`Entries${data.truncated ? ' (first 2,000, download CSV for all)' : ''}`}>
             {!data.rows.length ? <Empty>No entries.</Empty> : (
               <Table>
-                <thead><tr><th>Date</th><th>Person</th><th>Client / engagement</th><th>Work type / task</th><th>Notes</th><th className="text-right!">Hours</th>{isAdmin && <th className="text-right!">Amount</th>}</tr></thead>
+                <thead><tr><th>Date</th><th>Person</th><th>Client / engagement</th><th>Work type / task</th><th>Notes</th><th className="text-right!">Hours</th>{isAdmin && <><th className="text-right!">Amount</th><th /></>}</tr></thead>
                 <tbody>
                   {data.rows.map((r) => (
                     <tr key={r.id}>
@@ -221,6 +230,7 @@ function TimeReport() {
                       <td className="max-w-md text-stone-600">{r.notes}{r.source === 'minutedock' && <> <Badge>MinuteDock</Badge></>}</td>
                       <td className="tabular text-right">{hrs(r.minutes)}</td>
                       {isAdmin && <td className="tabular text-right">{money(r.amount_cents ?? 0)}</td>}
+                      {isAdmin && <td className="text-right">{r.status === 'open' && <Button size="sm" variant="ghost" onClick={() => void openEntry(r)}>Edit</Button>}</td>}
                     </tr>
                   ))}
                 </tbody>
@@ -229,6 +239,7 @@ function TimeReport() {
           </Card>
         </>
       )}
+      {editing && <EditEntryModal entry={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); setRefresh((n) => n + 1); }} />}
     </>
   );
 }

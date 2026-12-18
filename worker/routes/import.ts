@@ -10,6 +10,7 @@ import { getSettings } from '../lib/settings';
 import { seedBillingDomains } from '../lib/domains';
 import { localToday } from '../lib/time';
 import { payRateSql } from '../lib/rates';
+import { tidyImports } from '../lib/tidyImports';
 import { DATE_RE, dollarsToCents, fail, optInt, reqDate, reqStr, toInt } from '../lib/http';
 
 export const importRoutes = new Hono<AppEnv>();
@@ -167,6 +168,7 @@ importRoutes.post('/import/minutedock', async (c) => {
   }
   // Imported entries carry no pay rate; fill it from the rates set in People (by work date).
   if (imported) {
+    await tidyImports(db);
     await db
       .prepare(
         `UPDATE time_entries SET pay_rate_cents = COALESCE(${payRateSql('time_entries.user_id', 'time_entries.engagement_id', 'time_entries.work_date')}, 0)
