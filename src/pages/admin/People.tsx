@@ -154,28 +154,54 @@ function UserModal({ user, selfId, onClose, onDone }: { user: Partial<User>; sel
 function RateModal({ kind, user, rate, catalog, onClose, onDone }: { kind: RateKind; user: User; rate?: PayRate; catalog: Catalog; onClose: () => void; onDone: () => void }) {
   const label = kind === 'pay' ? 'Pay rate' : 'Bill rate';
   const path = kind === 'pay' ? '/pay-rates' : '/bill-rates';
-  const [clientId, setClientId] = useState(rate?.client_id ? String(rate.client_id) : '');
+  const first = user.name.split(' ')[0];
+  const clients = catalog.clients.filter((c) => c.active || c.id === rate?.client_id);
+  const [selected, setSelected] = useState<Set<number>>(() => new Set(rate ? [rate.client_id] : []));
+  const [filter, setFilter] = useState('');
   const [engagementId, setEngagementId] = useState(rate?.engagement_id ? String(rate.engagement_id) : '');
   const [value, setValue] = useState(rate ? (rate.rate_cents / 100).toFixed(2) : '');
   const [applyOpen, setApplyOpen] = useState(false);
   const { busy, run } = useAction();
-  const engs = catalog.engagements.filter((e) => e.client_id === Number(clientId));
+  const ids = [...selected];
+  const single = ids.length === 1 ? ids[0] : null;
+  const engs = single ? catalog.engagements.filter((e) => e.client_id === single) : [];
+  const shown = clients.filter((c) => c.name.toLowerCase().includes(filter.trim().toLowerCase()));
+  const toggle = (id: number, on: boolean) => {
+    setSelected((cur) => { const next = new Set(cur); if (on) next.add(id); else next.delete(id); return next; });
+    setEngagementId('');
+  };
   const save = () => run(async () => {
-    await api.put(path, { user_id: user.id, client_id: clientId, engagement_id: engagementId || null, rate: value, apply_to_open_entries: applyOpen });
+    await api.put(path, { user_id: user.id, client_ids: ids, engagement_id: single ? engagementId || null : null, rate: value, apply_to_open_entries: applyOpen });
     onDone();
-  }, `${label} saved`);
+  }, ids.length > 1 ? `${label} saved for ${ids.length} clients` : `${label} saved`);
   return (
     <Modal open title={`${label} for ${user.name}`} onClose={onClose}>
-        {kind === 'bill' && <p className="mb-3 text-sm text-stone-600">What the client is billed per hour when {user.name.split(' ')[0]} does the work, as in MinuteDock. It wins over the client, engagement and work type rates.</p>}
+      {kind === 'bill' && <p className="mb-3 text-sm text-stone-600">What the client is billed per hour when {first} does the work, as in MinuteDock. It wins over the client, engagement and work type rates.</p>}
+      {kind === 'pay' && (
+        <p className="mb-3 rounded bg-brand-50 px-3 py-2 text-sm text-brand-800">
+          {user.default_pay_rate_cents
+            ? <>{first}'s default pay rate is <b>{money(user.default_pay_rate_cents)}/h</b> and already covers every client. Add a client rate here only where it differs.</>
+            : <>Same rate for every client? Set it once as the <b>Default pay rate</b> under Edit. Client rates here override it.</>}
+        </p>
+      )}
       <div className="space-y-3">
-        <Field label="Client">
-          <Select value={clientId} disabled={!!rate} onChange={(e) => { setClientId(e.target.value); setEngagementId(''); }}>
-            <option value="">Choose…</option>
-            {catalog.clients.filter((c) => c.active).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </Select>
-        </Field>
-        <Field label="Engagement" hint="Leave as 'All engagements' unless this engagement differs.">
-          <Select value={engagementId} disabled={!!rate || !clientId} onChange={(e) => setEngagementId(e.target.value)}>
+        {rate ? (
+          <Field label="Client"><Input value={clients.find((c) => c.id === rate.client_id)?.name ?? ''} disabled /></Field>
+        ) : (
+          <Field label={`Clients (${ids.length} selected)`}>
+            <div className="mb-2 flex items-center gap-2">
+              <Input className="min-w-0 flex-1 py-1" placeholder="Filter clients" value={filter} onChange={(e) => setFilter(e.target.value)} />
+              <Button size="sm" onClick={() => { setSelected(new Set([...selected, ...shown.map((c) => c.id)])); setEngagementId(''); }}><span className="whitespace-nowrap">Select all{filter ? ' shown' : ''}</span></Button>
+              <Button size="sm" variant="ghost" onClick={() => { setSelected(new Set()); setEngagementId(''); }}>Clear</Button>
+            </div>
+            <div className="max-h-56 space-y-1 overflow-y-auto rounded border border-stone-200 p-2">
+              {shown.map((c) => <div key={c.id} className="block"><Checkbox label={c.name} checked={selected.has(c.id)} onChange={(on) => toggle(c.id, on)} /></div>)}
+              {!shown.length && <p className="text-sm text-stone-400">No clients match.</p>}
+            </div>
+          </Field>
+        )}
+        <Field label="Engagement" hint={single ? "Leave as 'All engagements' unless this engagement differs." : 'Pick a single client to set a rate for one engagement.'}>
+          <Select value={engagementId} disabled={!!rate || !single} onChange={(e) => setEngagementId(e.target.value)}>
             <option value="">All engagements</option>
             {engs.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
           </Select>
@@ -187,7 +213,7 @@ function RateModal({ kind, user, rate, catalog, onClose, onDone }: { kind: RateK
           {rate ? <Button variant="danger" onClick={() => confirm(`Remove this ${label.toLowerCase()}?`) && run(async () => { await api.del(`${path}/${rate.id}`); onDone(); }, `${label} removed`)}>Remove</Button> : <span />}
           <span className="flex gap-2">
             <Button onClick={onClose}>Cancel</Button>
-            <Button variant="primary" disabled={!clientId || !value} busy={busy} onClick={save}>Save</Button>
+            <Button variant="primary" disabled={!ids.length || !value} busy={busy} onClick={save}>{ids.length > 1 ? `Save for ${ids.length} clients` : 'Save'}</Button>
           </span>
         </div>
       </div>

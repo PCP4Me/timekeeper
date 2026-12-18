@@ -142,46 +142,57 @@ function rateRoutes(path: string, table: 'pay_rates' | 'bill_rates', entryColumn
     return c.json(results);
   });
 
-  /** Create or update a rate. Applies to new entries; past entries keep their snapshot unless asked. */
+  /**
+   * Create or update a rate for one client, or the same rate for several (client_ids).
+   * Applies to new entries; past entries keep their snapshot unless asked.
+   */
   adminRoutes.put(path, requireAdmin, async (c) => {
     const actor = c.get('user');
     const b = await c.req.json<Record<string, unknown>>();
     const userId = toInt(b.user_id, 'person');
-    const clientId = toInt(b.client_id, 'client');
-    const engagementId = optInt(b.engagement_id, 'engagement');
+    const clientIds = Array.isArray(b.client_ids) ? [...new Set(b.client_ids.map((x) => toInt(x, 'client')))] : [toInt(b.client_id, 'client')];
+    if (!clientIds.length) fail(422, 'Choose at least one client');
+    if (clientIds.length > 500) fail(422, 'Too many clients at once');
+    const engagementId = clientIds.length === 1 ? optInt(b.engagement_id, 'engagement') : null;
     const rate = dollarsToCents(b.rate, label);
     if (rate === null) fail(422, `Enter a ${label.toLowerCase()}`);
-    const existing = await c.env.DB
-      .prepare(`SELECT * FROM ${table} WHERE user_id = ? AND client_id = ? AND engagement_id IS ?`)
-      .bind(userId, clientId, engagementId)
-      .first<{ id: number }>();
-    if (existing) {
-      await c.env.DB.batch([
-        c.env.DB.prepare(`UPDATE ${table} SET rate_cents = ? WHERE id = ?`).bind(rate, existing.id),
-        auditStmt(c.env.DB, actor.id, 'update', entity, existing.id, existing, { ...existing, rate_cents: rate }),
-      ]);
-    } else {
-      const row = (await c.env.DB
-        .prepare(`INSERT INTO ${table} (user_id, client_id, engagement_id, rate_cents) VALUES (?, ?, ?, ?) RETURNING *`)
-        .bind(userId, clientId, engagementId, rate)
-        .first()) as { id: number };
-      await audit(c.env.DB, actor.id, 'create', entity, row.id, null, row);
+    let repriced = 0;
+    for (const clientId of clientIds) {
+      const existing = await c.env.DB
+        .prepare(`SELECT * FROM ${table} WHERE user_id = ? AND client_id = ? AND engagement_id IS ?`)
+        .bind(userId, clientId, engagementId)
+        .first<{ id: number }>();
+      if (existing) {
+        await c.env.DB.batch([
+          c.env.DB.prepare(`UPDATE ${table} SET rate_cents = ? WHERE id = ?`).bind(rate, existing.id),
+          auditStmt(c.env.DB, actor.id, 'update', entity, existing.id, existing, { ...existing, rate_cents: rate }),
+        ]);
+      } else {
+        const row = (await c.env.DB
+          .prepare(`INSERT INTO ${table} (user_id, client_id, engagement_id, rate_cents) VALUES (?, ?, ?, ?) RETURNING *`)
+          .bind(userId, clientId, engagementId, rate)
+          .first()) as { id: number };
+        await audit(c.env.DB, actor.id, 'create', entity, row.id, null, row);
+      }
+      // Optionally re-price this person's unbilled entries in open months (e.g. a rate set late).
+      if (b.apply_to_open_entries === true) {
+        const res = await c.env.DB
+          .prepare(
+            `UPDATE time_entries SET ${entryColumn} = ?
+              WHERE user_id = ? AND status = 'open' AND source = 'app'
+                AND substr(work_date, 1, 7) NOT IN (SELECT month FROM periods WHERE status = 'closed')
+                AND engagement_id IN (SELECT id FROM engagements WHERE client_id = ? AND (? IS NULL OR id = ?))
+                ${engagementId === null ? `AND engagement_id NOT IN (SELECT engagement_id FROM ${table} WHERE user_id = ? AND engagement_id IS NOT NULL)` : ''}`,
+          )
+          .bind(...(engagementId === null ? [rate, userId, clientId, null, null, userId] : [rate, userId, clientId, engagementId, engagementId]))
+          .run();
+        repriced += res.meta.changes ?? 0;
+      }
     }
-    // Optionally re-price this person's unbilled entries in open months (e.g. a rate set late).
     if (b.apply_to_open_entries === true) {
-      const res = await c.env.DB
-        .prepare(
-          `UPDATE time_entries SET ${entryColumn} = ?
-            WHERE user_id = ? AND status = 'open' AND source = 'app'
-              AND substr(work_date, 1, 7) NOT IN (SELECT month FROM periods WHERE status = 'closed')
-              AND engagement_id IN (SELECT id FROM engagements WHERE client_id = ? AND (? IS NULL OR id = ?))
-              ${engagementId === null ? `AND engagement_id NOT IN (SELECT engagement_id FROM ${table} WHERE user_id = ? AND engagement_id IS NOT NULL)` : ''}`,
-        )
-        .bind(...(engagementId === null ? [rate, userId, clientId, null, null, userId] : [rate, userId, clientId, engagementId, engagementId]))
-        .run();
-      await audit(c.env.DB, actor.id, 'reprice', 'time_entry', null, null, { kind: entryColumn, user_id: userId, client_id: clientId, engagement_id: engagementId, rate_cents: rate, rows: res.meta.changes });
+      await audit(c.env.DB, actor.id, 'reprice', 'time_entry', null, null, { kind: entryColumn, user_id: userId, client_ids: clientIds, engagement_id: engagementId, rate_cents: rate, rows: repriced });
     }
-    return c.json({ ok: true });
+    return c.json({ ok: true, clients: clientIds.length, repriced });
   });
 
   adminRoutes.delete(`${path}/:id`, requireAdmin, async (c) => {
