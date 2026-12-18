@@ -27,6 +27,7 @@ import m0014 from '../../migrations/0014_fill_missing_pay_history.sql';
 import m0015 from '../../migrations/0015_qbo_pay_history.sql';
 import m0016 from '../../migrations/0016_contractor_bills.sql';
 import m0017 from '../../migrations/0017_pay_follows_rates.sql';
+import m0018 from '../../migrations/0018_restore_erin_crystal_pay.sql';
 
 export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0001_initial.sql', sql: m0001 },
@@ -46,6 +47,7 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0015_qbo_pay_history.sql', sql: m0015 },
   { name: '0016_contractor_bills.sql', sql: m0016 },
   { name: '0017_pay_follows_rates.sql', sql: m0017 },
+  { name: '0018_restore_erin_crystal_pay.sql', sql: m0018 },
 ];
 
 const TABLE = 'd1_migrations';

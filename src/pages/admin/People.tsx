@@ -272,7 +272,8 @@ function UserModal({ user, selfId, onClose, onDone }: { user: Partial<User>; sel
   const { busy, run } = useAction();
   const save = () => run(async () => {
     const body = {
-      name, email, role, active, reminders_enabled: reminders, default_pay_rate: defaultPay || null, bills_as: billsAs,
+      name, email, role, active, reminders_enabled: reminders, bills_as: billsAs,
+      ...(user.id ? {} : { default_pay_rate: defaultPay || null }),
       reminder_time: ownSchedule ? remTime : null, reminder_days: ownSchedule ? remDays : null,
     };
     if (user.id) await api.patch(`/users/${user.id}`, body); else await api.post('/users', body);
@@ -292,9 +293,13 @@ function UserModal({ user, selfId, onClose, onDone }: { user: Partial<User>; sel
             <option value="admin">Admin</option>
           </Select>
         </Field>
-        <Field label="Default pay rate from the start ($/hour)" hint="Cost for any client without its own pay rate, e.g. Marc at $400. Blank = none. For a raise from a certain date, use + Add pay rate > Every client.">
-          <Input inputMode="decimal" value={defaultPay} onChange={(e) => setDefaultPay(e.target.value)} />
-        </Field>
+        {user.id ? (
+          <p className="text-xs text-stone-500">Pay rates are changed on the People list with <b>+ Add pay rate</b>, each from a start date, so earlier pay stays as it was.</p>
+        ) : (
+          <Field label="Starting pay rate ($/hour)" hint="Cost for any client without its own pay rate. Blank = none. Later raises: + Add pay rate > Every client, from a date.">
+            <Input inputMode="decimal" value={defaultPay} onChange={(e) => setDefaultPay(e.target.value)} />
+          </Field>
+        )}
         <Checkbox label="Reminder emails when no time is logged" checked={reminders} onChange={setReminders} />
         {reminders && (
           <div className="space-y-2 pl-6">
