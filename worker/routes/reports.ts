@@ -99,7 +99,8 @@ async function fetchRows(db: D1Database, f: Filters): Promise<ReportRow[]> {
     .bind(...binds)
     .all<Omit<ReportRow, 'billed_minutes' | 'amount_cents' | 'cost_cents'> & { bill_minutes_override: number | null; rounding_minutes: number }>();
   return results.map((r) => {
-    const billed = r.billable ? r.bill_minutes_override ?? roundUpMinutes(r.minutes, r.rounding_minutes) : 0;
+    // Time on a fixed-fee (retainer) engagement is covered by the fee, so it bills no hours.
+    const billed = r.billable && r.billing_model === 'hourly' ? r.bill_minutes_override ?? roundUpMinutes(r.minutes, r.rounding_minutes) : 0;
     return {
       ...r,
       billed_minutes: billed,

@@ -117,7 +117,7 @@ function FilterBar({ f, set, people = true }: { f: Filters; set: (p: Partial<Fil
 
 // ------------------------------------------------------------------ time report
 
-interface TimeRow { id: number; user_id: number; work_date: string; worker: string; client: string; engagement: string; work_type: string; task: string; minutes: number; billed_minutes?: number; amount_cents?: number; cost_cents: number; notes: string; status: string; source: string }
+interface TimeRow { id: number; user_id: number; work_date: string; worker: string; client: string; engagement: string; billing_model?: string; work_type: string; task: string; minutes: number; billed_minutes?: number; amount_cents?: number; cost_cents: number; notes: string; status: string; source: string }
 interface Group { key: string; label: string; minutes: number; billed_minutes?: number; amount_cents?: number; fee_cents?: number; cost_cents: number; payable_cents?: number; net_cents?: number; entries: number }
 interface Money { hourly_cents: number; fee_cents: number; fees_included: boolean; billable_cents: number; payable_cents: number; net_cents: number; net_pct: number | null; missing_pay_hours: number }
 
@@ -219,7 +219,7 @@ function TimeReport() {
           <Card title={`Entries${data.truncated ? ' (first 2,000, download CSV for all)' : ''}`}>
             {!data.rows.length ? <Empty>No entries.</Empty> : (
               <Table>
-                <thead><tr><th>Date</th><th>Person</th><th>Client / engagement</th><th>Work type / task</th><th>Notes</th><th className="text-right!">Hours</th>{isAdmin && <><th className="text-right!">Amount</th><th /></>}</tr></thead>
+                <thead><tr><th>Date</th><th>Person</th><th>Client / engagement</th><th>Work type / task</th><th>Notes</th><th className="text-right!">Hours</th>{isAdmin ? <><th className="text-right!">Bill</th><th className="text-right!">Pay</th><th /></> : <th className="text-right!">Pay</th>}</tr></thead>
                 <tbody>
                   {data.rows.map((r) => (
                     <tr key={r.id}>
@@ -229,7 +229,12 @@ function TimeReport() {
                       <td>{r.work_type} / {r.task}</td>
                       <td className="max-w-md text-stone-600">{r.notes}{r.source === 'minutedock' && <> <Badge>MinuteDock</Badge></>}</td>
                       <td className="tabular text-right">{hrs(r.minutes)}</td>
-                      {isAdmin && <td className="tabular text-right">{money(r.amount_cents ?? 0)}</td>}
+                      {isAdmin && (
+                        <td className="tabular whitespace-nowrap text-right">
+                          {r.billing_model === 'fixed_fee' ? <span className="text-xs text-stone-500">Retainer</span> : money(r.amount_cents ?? 0)}
+                        </td>
+                      )}
+                      <td className="tabular text-right">{money(r.cost_cents ?? 0)}</td>
                       {isAdmin && <td className="text-right">{r.status === 'open' && <Button size="sm" variant="ghost" onClick={() => void openEntry(r)}>Edit</Button>}</td>}
                     </tr>
                   ))}
