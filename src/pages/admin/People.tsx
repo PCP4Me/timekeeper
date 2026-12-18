@@ -85,15 +85,8 @@ export default function People() {
                   <td>{u.role === 'admin' ? <Badge tone="teal">Admin</Badge> : 'Contractor'}</td>
                   <td className="text-sm">
                     {list(mine, 'pay')}
-                    {u.default_pay_rate_cents ? (
-                      <div><button className="text-left text-stone-600 hover:underline" onClick={() => setRateFor({ mode: 'default', user: u, row: 'base' })}>Every other client: <span className="tabular font-medium">{money(u.default_pay_rate_cents)}/h</span></button></div>
-                    ) : null}
-                    {myDefaults.map((d) => (
-                      <div key={d.id} className={d.effective_from > today ? 'text-stone-500' : ''}>
-                        <button className="text-left text-stone-600 hover:underline" onClick={() => setRateFor({ mode: 'default', user: u, row: d })}>Every other client: <span className="tabular font-medium">{money(d.rate_cents)}/h</span>{fromLabel(d.effective_from)}</button>
-                      </div>
-                    ))}
-                    {!mine.length && !u.default_pay_rate_cents && !myDefaults.length && (
+                    <DefaultPayLine rows={myDefaults} today={today} onPick={(d) => setRateFor({ mode: 'default', user: u, row: d })} />
+                    {!mine.length && !myDefaults.length && (
                       <span className={role ? 'text-stone-500' : 'text-amber-700'}>{role ? `${role.role_name} rate card` : 'No pay rates'}</span>
                     )}
                     <button className="mt-1 block text-xs text-brand-700 hover:underline" onClick={() => setRateFor({ mode: 'clients', user: u, kind: 'pay' })}>+ Add pay rate</button>
@@ -186,6 +179,29 @@ function dayBefore(d: string): string {
  * "was $X until ...", and any scheduled change. When many clients share the same rate they
  * fold into one line that can be opened.
  */
+/** A person's all-clients pay rate: today's rate, the one before, any scheduled change; the rest behind a toggle. */
+function DefaultPayLine<T extends { id: number; effective_from: string; rate_cents: number }>({ rows, today, onPick }: { rows: T[]; today: string; onPick: (r: T) => void }) {
+  const [open, setOpen] = useState(false);
+  if (!rows.length) return null;
+  const sorted = [...rows].sort((a, b) => a.effective_from.localeCompare(b.effective_from));
+  const past = sorted.filter((r) => r.effective_from <= today);
+  const current = past[past.length - 1] ?? sorted[0];
+  const prev = past.length > 1 ? past[past.length - 2] : undefined;
+  const next = sorted.find((r) => r.effective_from > today && r !== current);
+  const older = sorted.filter((r) => r !== current && r !== prev && r !== next);
+  return (
+    <div>
+      <button className="text-left text-stone-600 hover:underline" onClick={() => onPick(current)}>Every other client: <span className="tabular font-medium">{money(current.rate_cents)}/h</span>{current.effective_from > today ? fromLabel(current.effective_from) : ''}</button>
+      {prev && <span className="text-xs text-stone-500"> (was {money(prev.rate_cents)} until{fromLabel(dayBefore(current.effective_from)).replace(' from', '')})</span>}
+      {next && <button className="block pl-3 text-left text-xs text-stone-500 hover:underline" onClick={() => onPick(next)}>then {money(next.rate_cents)}/h{fromLabel(next.effective_from)}</button>}
+      {open && older.reverse().map((h) => (
+        <button key={h.id} className="block pl-3 text-left text-xs text-stone-500 hover:underline" onClick={() => onPick(h)}>earlier {money(h.rate_cents)}/h{h.effective_from ? fromLabel(h.effective_from) : ' from the start'}</button>
+      ))}
+      {older.length > 0 && <button className="block pl-3 text-xs text-stone-500 hover:underline" onClick={() => setOpen(!open)}>{open ? 'Hide history' : `Show history (${older.length} earlier)`}</button>}
+    </div>
+  );
+}
+
 function RateList({ rows, today, onPick }: { rows: PayRate[]; today: string; onPick: (r: PayRate) => void }) {
   const [openRate, setOpenRate] = useState<number | null>(null);
   const [showHistory, setShowHistory] = useState(false);

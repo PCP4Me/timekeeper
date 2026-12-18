@@ -66,7 +66,10 @@ function parseReminderDays(v: unknown): string | null {
 }
 
 adminRoutes.get('/users', requireAdmin, async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT * FROM users ORDER BY active DESC, name').all();
+  const { results } = await c.env.DB
+    .prepare(`SELECT u.*, COALESCE((SELECT rate_cents FROM default_pay_rates d WHERE d.user_id = u.id AND d.effective_from = ''), u.default_pay_rate_cents) AS default_pay_rate_cents
+                FROM users u ORDER BY u.active DESC, u.name`)
+    .all();
   return c.json(results);
 });
 
@@ -83,6 +86,13 @@ adminRoutes.post('/users', requireAdmin, async (c) => {
     .first()
     .catch((e: Error) => fail(409, e.message.includes('UNIQUE') ? 'Someone with that email already exists' : e.message))) as { id: number };
   await audit(c.env.DB, actor.id, 'create', 'user', row.id, null, row);
+  const startCents = dollarsToCents(b.default_pay_rate, 'Default pay rate');
+  if (startCents) {
+    await c.env.DB.batch([
+      c.env.DB.prepare("INSERT OR REPLACE INTO default_pay_rates (user_id, effective_from, rate_cents) VALUES (?, '', ?)").bind(row.id, startCents),
+      c.env.DB.prepare('UPDATE users SET default_pay_rate_cents = NULL WHERE id = ?').bind(row.id),
+    ]);
+  }
   return c.json(row, 201);
 });
 
@@ -113,17 +123,19 @@ adminRoutes.patch('/users/:id', requireAdmin, async (c) => {
       .bind(next.name, next.email, next.role, next.active, next.reminders_enabled, next.default_pay_rate_cents ?? null, next.reminder_time ?? null, next.reminder_days ?? null, next.bills_as ?? null, id),
     auditStmt(c.env.DB, actor.id, 'update', 'user', id, before, next),
   ]);
-  // A new default pay rate fills in this person's entries that have no rate yet, in months
-  // that aren't closed (including this month's MinuteDock entries). Specific client rates win.
-  if (next.default_pay_rate_cents && next.default_pay_rate_cents !== before.default_pay_rate_cents) {
-    await c.env.DB
-      .prepare(
-        `UPDATE time_entries SET pay_rate_cents = COALESCE(${payRateSql('time_entries.user_id', 'time_entries.engagement_id', 'time_entries.work_date')}, 0)
-          WHERE user_id = ? AND COALESCE(pay_rate_cents, 0) = 0
-            AND substr(work_date, 1, 7) NOT IN (SELECT month FROM periods WHERE status = 'closed')`,
-      )
-      .bind(id)
-      .run();
+  // "Default pay rate from the start" lives in default_pay_rates as the undated row, so the
+  // People list shows one history per person. Pay on every entry then follows the rates.
+  if (b.default_pay_rate !== undefined) {
+    const cents = dollarsToCents(b.default_pay_rate, 'Default pay rate');
+    if (cents) {
+      await c.env.DB.prepare(`INSERT INTO default_pay_rates (user_id, effective_from, rate_cents) VALUES (?, '', ?)
+                              ON CONFLICT (user_id, effective_from) DO UPDATE SET rate_cents = excluded.rate_cents`).bind(id, cents).run();
+    } else {
+      await c.env.DB.prepare("DELETE FROM default_pay_rates WHERE user_id = ? AND effective_from = ''").bind(id).run();
+    }
+    await c.env.DB.prepare('UPDATE users SET default_pay_rate_cents = NULL WHERE id = ?').bind(id).run();
+    await repriceFrom(c.env.DB, 'pay', id, '', null);
+    await collapseRates(c.env.DB);
   }
   return c.json(next);
 });
@@ -182,7 +194,8 @@ function rateRoutes(path: string, table: 'pay_rates' | 'bill_rates', kind: 'pay'
     const rate = dollarsToCents(b.rate, label);
     if (rate === null) fail(422, `Enter a ${label.toLowerCase()}`);
     const from = effectiveFrom(b.effective_from);
-    const reprice = b.apply_to_entries === true || b.apply_to_open_entries === true;
+    // Pay always follows the rates (it's cost only); bill re-pricing stays opt-in.
+    const reprice = kind === 'pay' || b.apply_to_entries === true || b.apply_to_open_entries === true;
 
     if (b.id !== undefined && b.id !== null) {
       const id = toInt(b.id, 'rate');
@@ -244,6 +257,7 @@ function rateRoutes(path: string, table: 'pay_rates' | 'bill_rates', kind: 'pay'
       c.env.DB.prepare(`DELETE FROM ${table} WHERE id = ?`).bind(id),
       auditStmt(c.env.DB, actor.id, 'delete', entity, id, before, null),
     ]);
+    if (kind === 'pay') await repriceFrom(c.env.DB, 'pay', (before as { user_id: number }).user_id, '', null);
     return c.json({ ok: true });
   });
 }
@@ -289,7 +303,7 @@ adminRoutes.put('/default-pay-rates', requireAdmin, async (c) => {
       .first()) as { id: number };
     await audit(c.env.DB, actor.id, 'create', 'default_pay_rate', row.id, null, row);
   }
-  const repriced = b.apply_to_entries === true ? await repriceFrom(c.env.DB, 'pay', userId, oldFrom, null) : 0;
+  const repriced = await repriceFrom(c.env.DB, 'pay', userId, oldFrom, null);
   await collapseRates(c.env.DB);
   return c.json({ ok: true, repriced });
 });
@@ -303,6 +317,7 @@ adminRoutes.delete('/default-pay-rates/:id', requireAdmin, async (c) => {
     c.env.DB.prepare('DELETE FROM default_pay_rates WHERE id = ?').bind(id),
     auditStmt(c.env.DB, actor.id, 'delete', 'default_pay_rate', id, before, null),
   ]);
+  await repriceFrom(c.env.DB, 'pay', (before as { user_id: number }).user_id, '', null);
   return c.json({ ok: true });
 });
 
@@ -366,7 +381,7 @@ adminRoutes.put('/role-rates', requireAdmin, async (c) => {
   const rate = dollarsToCents(b.rate, 'Rate');
   if (rate === null) fail(422, 'Enter a rate');
   const from = effectiveFrom(b.effective_from);
-  const reprice = b.apply_to_entries === true;
+  const reprice = kind === 'pay' || b.apply_to_entries === true;
 
   if (b.id !== undefined && b.id !== null) {
     const id = toInt(b.id, 'rate');
@@ -431,6 +446,8 @@ adminRoutes.delete('/role-rates/:id', requireAdmin, async (c) => {
     c.env.DB.prepare('DELETE FROM role_rates WHERE id = ?').bind(id),
     auditStmt(c.env.DB, actor.id, 'delete', 'role_rate', id, before, null),
   ]);
+  const rr = before as { role_id: number; kind: string };
+  if (rr.kind === 'pay') for (const u of await roleHolders(c.env.DB, rr.role_id)) await repriceFrom(c.env.DB, 'pay', u, '', null);
   return c.json({ ok: true });
 });
 
@@ -447,11 +464,8 @@ adminRoutes.put('/user-roles', requireAdmin, async (c) => {
     .bind(userId, roleId, from)
     .first()) as { id: number };
   await audit(c.env.DB, actor.id, 'update', 'user_role', row.id, null, row);
-  let repriced = 0;
-  if (b.apply_to_entries === true) {
-    repriced = await repriceFrom(c.env.DB, 'pay', userId, from, null);
-    await repriceFrom(c.env.DB, 'bill', userId, from, null);
-  }
+  const repriced = await repriceFrom(c.env.DB, 'pay', userId, from, null);
+  if (b.apply_to_entries === true) await repriceFrom(c.env.DB, 'bill', userId, from, null);
   return c.json({ ok: true, repriced });
 });
 
@@ -464,6 +478,7 @@ adminRoutes.delete('/user-roles/:id', requireAdmin, async (c) => {
     c.env.DB.prepare('DELETE FROM user_roles WHERE id = ?').bind(id),
     auditStmt(c.env.DB, actor.id, 'delete', 'user_role', id, before, null),
   ]);
+  await repriceFrom(c.env.DB, 'pay', (before as { user_id: number }).user_id, '', null);
   return c.json({ ok: true });
 });
 
