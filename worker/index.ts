@@ -24,7 +24,13 @@ const app = new Hono<AppEnv>().basePath('/api');
 
 // Bring the database up to date before anything reads it (see lib/migrate.ts).
 app.use('*', async (c, next) => {
-  await ensureMigrated(c.env.DB);
+  // A failed migration is logged and retried on the next request, but never takes the app
+  // down: the app keeps running on the schema it has.
+  try {
+    await ensureMigrated(c.env.DB);
+  } catch (err) {
+    console.error('[migrate]', (err as Error).message);
+  }
   return next();
 });
 
@@ -74,6 +80,6 @@ export default {
     return env.ASSETS.fetch(request);
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(ensureMigrated(env.DB).then(() => runScheduled(env)));
+    ctx.waitUntil(ensureMigrated(env.DB).catch((err) => console.error('[migrate]', (err as Error).message)).then(() => runScheduled(env)));
   },
 } satisfies ExportedHandler<Env>;
