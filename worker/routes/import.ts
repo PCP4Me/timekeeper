@@ -130,7 +130,9 @@ importRoutes.post('/import/minutedock', async (c) => {
       const taskKey = `${workTypeId}|${taskName.toLowerCase()}`;
       let taskId = tasks.get(taskKey);
       if (!taskId) {
-        taskId = (await db.prepare('INSERT INTO tasks (work_type_id, name) VALUES (?, ?) RETURNING id').bind(workTypeId, taskName).first<{ id: number }>())!.id;
+        // Two-tag combinations and "General" (no task in MinuteDock) are kept for history only.
+        const historyOnly = taskName.includes(' + ') || taskName === 'General' ? 0 : 1;
+        taskId = (await db.prepare('INSERT INTO tasks (work_type_id, name, active) VALUES (?, ?, ?) RETURNING id').bind(workTypeId, taskName, historyOnly).first<{ id: number }>())!.id;
         tasks.set(taskKey, taskId);
         created.tasks++;
       }
