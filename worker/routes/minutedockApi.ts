@@ -4,7 +4,7 @@
  * The admin pastes a MinuteDock personal access token. It is sent with each request and
  * never stored. The browser drives three steps so no single request runs long:
  *   1. /setup    people, contacts (clients), projects (engagements) and tasks
- *   2. /entries  one page of up to 1,000 time entries; the browser converts them and
+ *   2. /entries  one page of up to 1,000 time entries for one person; the browser converts them and
  *                posts them to /import/minutedock, the same path the CSV upload uses
  *   3. /rates    bill rates per person per client, read from the imported entries
  */
@@ -151,7 +151,10 @@ minuteDockApiRoutes.post('/import/minutedock-api/entries', async (c) => {
   const offset = Math.max(0, Math.floor(Number(b.offset) || 0));
   const from = typeof b.from === 'string' && DATE_RE.test(b.from) ? b.from : '2005-01-01';
   const to = typeof b.to === 'string' && DATE_RE.test(b.to) ? b.to : fail(422, 'Choose the last date to import');
-  const params = new URLSearchParams({ from, to, limit: String(PAGE), offset: String(offset) });
+  // Without a user filter MinuteDock returns only the token owner's entries, so the
+  // browser asks for one person at a time.
+  const userAccount = reqStr(b.user_account, 'MinuteDock user', 50);
+  const params = new URLSearchParams({ user_accounts: userAccount, from, to, limit: String(PAGE), offset: String(offset) });
   const page = await md<MdEntry[]>(mdBase(c.env), t, `/entries?${params}`);
   const entries = page
     .filter((e) => !e.timer_active && e.date)

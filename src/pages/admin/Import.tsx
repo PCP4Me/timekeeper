@@ -266,35 +266,42 @@ function MinuteDockApiImport({ onDone }: { onDone: () => void }) {
       const project = new Map(l.projects.map((p) => [p.id, p]));
       const task = new Map(l.tasks.map((x) => [x.id, x.name]));
 
-      let offset = 0;
       let imported = 0;
       let already = 0;
-      for (;;) {
-        say(`Reading time entries ${(offset + 1).toLocaleString()} onward...`);
-        const page = await api.post<{ entries: MdEntry[]; received: number; done: boolean }>('/import/minutedock-api/entries', { token, offset, to: through });
-        const rows = page.entries.map((e) => {
-          const p = e.project_id ? project.get(e.project_id) : undefined;
-          const contactId = e.contact_id ?? p?.contact_id ?? null;
-          return {
-            external_id: e.id,
-            date: e.date,
-            user: user.get(e.user_id) ?? `MinuteDock user ${e.user_id}`,
-            client: (contactId && contact.get(contactId)) || '(No client in MinuteDock)',
-            project: p?.name ?? '',
-            task: e.task_ids.map((id) => task.get(id)).filter(Boolean).join(' + '),
-            minutes: e.minutes,
-            notes: e.notes,
-            rate: e.rate,
-          };
-        });
-        for (let i = 0; i < rows.length; i += 500) {
-          const res = await api.post<{ imported: number; duplicates: number; errors: { row: number; message: string }[] }>('/import/minutedock', { rows: rows.slice(i, i + 500) });
-          imported += res.imported;
-          already += res.duplicates;
-          problems.push(...res.errors.map((e) => { const r = rows[i + e.row]; return `${r.date} ${r.user} ${r.client}: ${e.message}`; }));
+      for (const person of l.users) {
+        let offset = 0;
+        let read = 0;
+        const mark = log.length;
+        for (;;) {
+          say(`Reading ${person.name}'s time entries${offset ? ` ${(offset + 1).toLocaleString()} onward` : ''}...`);
+          const page = await api.post<{ entries: MdEntry[]; received: number; done: boolean }>('/import/minutedock-api/entries', { token, offset, to: through, user_account: person.id });
+          const rows = page.entries.map((e) => {
+            const p = e.project_id ? project.get(e.project_id) : undefined;
+            const contactId = e.contact_id ?? p?.contact_id ?? null;
+            return {
+              external_id: e.id,
+              date: e.date,
+              user: user.get(e.user_id) ?? person.email ?? person.name,
+              client: (contactId && contact.get(contactId)) || '(No client in MinuteDock)',
+              project: p?.name ?? '',
+              task: e.task_ids.map((id) => task.get(id)).filter(Boolean).join(' + '),
+              minutes: e.minutes,
+              notes: e.notes,
+              rate: e.rate,
+            };
+          });
+          for (let i = 0; i < rows.length; i += 500) {
+            const res = await api.post<{ imported: number; duplicates: number; errors: { row: number; message: string }[] }>('/import/minutedock', { rows: rows.slice(i, i + 500) });
+            imported += res.imported;
+            already += res.duplicates;
+            problems.push(...res.errors.map((e) => { const r = rows[i + e.row]; return `${r.date} ${r.user} ${r.client}: ${e.message}`; }));
+          }
+          read += page.received;
+          offset += page.received;
+          if (page.done || page.received === 0) break;
         }
-        offset += page.received;
-        if (page.done || page.received === 0) break;
+        log.length = mark;
+        say(`${person.name}: ${read.toLocaleString()} entries in MinuteDock.`);
       }
       say(`Time entries: ${imported.toLocaleString()} imported, ${already.toLocaleString()} were already here${problems.length ? `, ${problems.length} skipped` : ''}.`);
       const rates = await api.post<{ added: number }>('/import/minutedock-api/rates', {});
