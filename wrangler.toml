@@ -9,6 +9,9 @@ compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
 # The Access lock covers preview links too, but nobody needs them, so keep them off.
 preview_urls = false
+# Keep variables added in the Cloudflare dashboard when GitHub deploys. Without this, a
+# value saved there as Text (not Secret) is wiped by the next deploy.
+keep_vars = true
 
 [assets]
 directory = "./dist"
