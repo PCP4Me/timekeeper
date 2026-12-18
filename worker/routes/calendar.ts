@@ -9,6 +9,7 @@ import { getSettings } from '../lib/settings';
 import { GraphSetupError, graphConfigured, graphToken } from '../lib/graph';
 import { DATE_RE, fail } from '../lib/http';
 import { addDays, localToday, zonedParts } from '../lib/time';
+import { clientsForDomains, externalDomains, ownDomains, seedBillingDomains } from '../lib/domains';
 
 export const calendarRoutes = new Hono<AppEnv>();
 
@@ -23,6 +24,7 @@ interface GraphEvent {
   type: string; // singleInstance, occurrence, exception, seriesMaster
   seriesMasterId: string | null;
   organizer?: { emailAddress?: { name?: string; address?: string } };
+  attendees?: { emailAddress?: { name?: string; address?: string } }[];
 }
 
 export interface CalendarEvent {
@@ -41,6 +43,10 @@ export interface CalendarEvent {
     client_name: string; engagement_name: string; work_type_name: string; task_name: string;
     matched_by: 'series' | 'subject';
   } | null;
+  /** Outside email domains in the meeting (organizer and attendees). */
+  domains: string[];
+  /** When nothing is remembered: the client those domains point to, e.g. queens.org. */
+  client_hint: { client_id: number; client_name: string; engagement_id: number | null; domain: string } | null;
 }
 
 /** Normalized meeting title used to remember one-off meetings that repeat by name. */
@@ -63,7 +69,7 @@ async function fetchDay(env: Env, mailbox: string, date: string, timeZone: strin
   const params = new URLSearchParams({
     startDateTime: `${addDays(date, -1)}T12:00:00Z`,
     endDateTime: `${addDays(date, 1)}T12:00:00Z`,
-    $select: 'id,subject,start,end,isAllDay,isCancelled,showAs,type,seriesMasterId,organizer',
+    $select: 'id,subject,start,end,isAllDay,isCancelled,showAs,type,seriesMasterId,organizer,attendees',
     $orderby: 'start/dateTime',
     $top: '100',
   });
@@ -144,6 +150,25 @@ calendarRoutes.get('/calendar', async (c) => {
     }
   }
 
+  // Outside domains in each meeting, and the client each domain points to.
+  if (!(await c.env.DB.prepare('SELECT 1 FROM client_domains LIMIT 1').first())) await seedBillingDomains(c.env);
+  const own = await ownDomains(c.env);
+  const domainsOf = new Map(raw.map((e) => [e.id, externalDomains([e.organizer?.emailAddress?.address, ...(e.attendees ?? []).map((a) => a.emailAddress?.address)], own)]));
+  const hints = await clientsForDomains(c.env.DB, [...new Set([...domainsOf.values()].flat())].slice(0, 90));
+  const onlyEngagement = new Map(
+    (await c.env.DB
+      .prepare('SELECT client_id, MIN(id) AS id FROM engagements WHERE active = 1 GROUP BY client_id HAVING COUNT(*) = 1')
+      .all<{ client_id: number; id: number }>()).results.map((r) => [r.client_id, r.id]),
+  );
+  const hintFor = (domains: string[]): CalendarEvent['client_hint'] => {
+    // The organizer's domain comes first, so it wins over a guest's.
+    for (const d of domains) {
+      const h = hints.get(d);
+      if (h) return { ...h, engagement_id: onlyEngagement.get(h.client_id) ?? null, domain: d };
+    }
+    return null;
+  };
+
   const events: CalendarEvent[] = raw.map((e) => {
     const start = zonedParts(parseGraphUtc(e.start.dateTime), settings.timezone);
     const endAt = parseGraphUtc(e.end.dateTime);
@@ -165,6 +190,8 @@ calendarRoutes.get('/calendar', async (c) => {
       show_as: e.showAs,
       logged: logged.get(e.id) ?? null,
       suggestion: (sk && mappings.get(sk)) || (tk && mappings.get(tk)) || null,
+      domains: domainsOf.get(e.id) ?? [],
+      client_hint: hintFor(domainsOf.get(e.id) ?? []),
     };
   });
   return c.json({ configured: true, date, events });

@@ -4,6 +4,7 @@ import type { AppEnv } from '../types';
 import { requireAdmin } from '../auth';
 import { audit, auditStmt } from '../lib/audit';
 import { totalBudgets } from '../lib/billing';
+import { cleanDomain } from '../lib/domains';
 import { bool01, DATE_RE, dollarsToCents, fail, optNum, optStr, reqStr, toInt } from '../lib/http';
 
 export const catalogRoutes = new Hono<AppEnv>();
@@ -101,6 +102,45 @@ catalogRoutes.patch('/clients/:id', requireAdmin, async (c) => {
     auditStmt(c.env.DB, user.id, 'update', 'client', id, before, next),
   ]);
   return c.json(next);
+});
+
+/** Email domains that suggest this client for Outlook meetings. */
+catalogRoutes.get('/clients/:id/domains', requireAdmin, async (c) => {
+  const id = toInt(c.req.param('id'), 'id');
+  const { results } = await c.env.DB
+    .prepare('SELECT domain, source, hits FROM client_domains WHERE client_id = ? ORDER BY hits DESC, domain')
+    .bind(id)
+    .all();
+  return c.json(results);
+});
+
+/** Replace the list. Domains typed by an admin outrank anything learned. */
+catalogRoutes.put('/clients/:id/domains', requireAdmin, async (c) => {
+  const user = c.get('user');
+  const id = toInt(c.req.param('id'), 'id');
+  const b = await c.req.json<{ domains?: unknown }>();
+  if (!Array.isArray(b.domains)) fail(422, 'Send a list of domains');
+  const domains = [...new Set(b.domains.map((d) => cleanDomain(String(d))).filter((d): d is string => !!d))].slice(0, 50);
+  const db = c.env.DB;
+  const before = (await db.prepare('SELECT domain, source, hits FROM client_domains WHERE client_id = ?').bind(id).all()).results;
+  const keep = new Set(domains);
+  const stmts: D1PreparedStatement[] = [];
+  for (const r of before as { domain: string }[]) {
+    if (!keep.has(r.domain.toLowerCase())) stmts.push(db.prepare('DELETE FROM client_domains WHERE client_id = ? AND domain = ?').bind(id, r.domain));
+  }
+  for (const d of domains) {
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO client_domains (domain, client_id, source, hits) VALUES (?, ?, 'manual', 1000)
+           ON CONFLICT (domain, client_id) DO UPDATE SET source = 'manual', hits = MAX(hits, 1000), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+        )
+        .bind(d, id),
+    );
+  }
+  stmts.push(auditStmt(db, user.id, 'update', 'client_domains', id, before, domains));
+  await db.batch(stmts);
+  return c.json({ domains });
 });
 
 // ------------------------------------------------------------------ engagements

@@ -28,6 +28,7 @@ export function CalendarPanel({ refresh, onLogged }: { refresh: number; onLogged
         work_date: ev.date, start_time: ev.start_time, end_time: ev.end_time,
         engagement_id: s.engagement_id, work_type_id: s.work_type_id, task_id: s.task_id,
         notes: ev.subject, calendar_event_id: ev.id, calendar_series_id: ev.series_id, calendar_subject: ev.subject,
+        calendar_domains: ev.domains,
       });
       reload();
       onLogged();
@@ -79,7 +80,14 @@ export function CalendarPanel({ refresh, onLogged }: { refresh: number; onLogged
                   <Button size="sm" variant="ghost" onClick={() => setOpen(ev)}>Change</Button>
                 </>
               ) : (
-                <Button size="sm" onClick={() => setOpen(ev)}>Log…</Button>
+                <>
+                  {ev.client_hint && (
+                    <span className="max-w-full truncate rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-800" title={`People from ${ev.client_hint.domain} are in this meeting`}>
+                      {ev.client_hint.client_name}? · {ev.client_hint.domain}
+                    </span>
+                  )}
+                  <Button size="sm" onClick={() => setOpen(ev)}>Log…</Button>
+                </>
               )}
             </div>
           </li>
@@ -98,7 +106,12 @@ export function CalendarPanel({ refresh, onLogged }: { refresh: number; onLogged
 
 function LogMeetingModal({ event, onClose, onSaved }: { event: CalendarEvent; onClose: () => void; onSaved: () => void }) {
   const s = event.suggestion;
-  const [pick, setPick] = useState<Pick>(s ? { client_id: s.client_id, engagement_id: s.engagement_id, work_type_id: s.work_type_id, task_id: s.task_id } : emptyPick);
+  const h = event.client_hint;
+  const [pick, setPick] = useState<Pick>(
+    s ? { client_id: s.client_id, engagement_id: s.engagement_id, work_type_id: s.work_type_id, task_id: s.task_id }
+      : h ? { ...emptyPick, client_id: h.client_id, engagement_id: h.engagement_id }
+      : emptyPick,
+  );
   const [start, setStart] = useState(event.start_time);
   const [end, setEnd] = useState(event.end_time);
   const [notes, setNotes] = useState(event.subject);
@@ -110,6 +123,7 @@ function LogMeetingModal({ event, onClose, onSaved }: { event: CalendarEvent; on
       await api.post('/time', {
         ...pick, work_date: event.date, start_time: start, end_time: end, notes, remember,
         calendar_event_id: event.id, calendar_series_id: event.series_id, calendar_subject: event.subject,
+        calendar_domains: event.domains,
       });
       onSaved();
     }, 'Meeting logged');
@@ -117,7 +131,10 @@ function LogMeetingModal({ event, onClose, onSaved }: { event: CalendarEvent; on
   return (
     <Modal open title={`Log “${event.subject}”`} onClose={onClose} wide>
       <div className="space-y-4">
-        <p className="text-sm text-stone-500">{niceDate(event.date)}{event.organizer ? ` · organized by ${event.organizer}` : ''}</p>
+        <p className="text-sm text-stone-500">
+          {niceDate(event.date)}{event.organizer ? ` · organized by ${event.organizer}` : ''}
+          {!s && h && ` · client suggested from ${h.domain}`}
+        </p>
         <EntryPicker value={pick} onChange={setPick} />
         <div className="flex flex-wrap items-end gap-3">
           <Field label="Start"><Input type="time" value={start} onChange={(e) => setStart(e.target.value)} /></Field>

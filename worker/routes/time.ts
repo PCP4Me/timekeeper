@@ -1,5 +1,6 @@
 /** Time entries and the running timer. */
 import { Hono } from 'hono';
+import { cleanDomain, learnDomainsStmts, ownDomains } from '../lib/domains';
 import type { AppEnv, AppUser } from '../types';
 import { getSettings, type Settings } from '../lib/settings';
 import { assertCanWriteDate, assertValidCombo, isMonthClosed } from '../lib/rules';
@@ -286,6 +287,13 @@ timeRoutes.post('/time', async (c) => {
         ),
       );
     }
+  }
+  // The meeting's outside email domains now point to this client (queens.org -> Queen's).
+  if (calendarEventId && Array.isArray(body.calendar_domains)) {
+    const own = await ownDomains(c.env);
+    const domains = (body.calendar_domains as unknown[]).map((d) => cleanDomain(String(d))).filter((d): d is string => !!d && !own.has(d));
+    const client = await c.env.DB.prepare('SELECT client_id FROM engagements WHERE id = ?').bind(engagementId).first<{ client_id: number }>();
+    if (client && domains.length) await c.env.DB.batch(learnDomainsStmts(c.env.DB, client.client_id, domains));
   }
   return c.json(shape(row as unknown as Record<string, unknown>, user), 201);
 });

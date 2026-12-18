@@ -101,14 +101,20 @@ function ClientModal({ client, qboCustomers, onClose, onDone }: { client: Partia
   const [email, setEmail] = useState(client.billing_email ?? '');
   const [reference, setReference] = useState(client.billing_reference ?? '');
   const [budgetTotal, setBudgetTotal] = useState(centsToInput(client.budget_total_cents));
+  const [domains, setDomains] = useState<string | null>(null);
+  const [loadedDomains] = useLoad(
+    () => (client.id ? api.get<{ domain: string }[]>(`/clients/${client.id}/domains`) : Promise.resolve([] as { domain: string }[])),
+    [client.id],
+  );
+  const domainText = domains ?? (loadedDomains ?? []).map((d) => d.domain).join(', ');
   const { busy, run } = useAction();
   const save = () =>
     run(async () => {
       const cust = qboCustomers.find((q) => q.id === qbo);
       const body = { name, bill_rate: rate, rounding_minutes: rounding, invoice_layout: layout, active, billable,
         billing_email: email, billing_reference: reference, budget_total: budgetTotal || null, ...(qboCustomers.length || !qbo ? { qbo_customer_id: qbo || null, qbo_customer_name: cust?.name ?? null } : {}) };
-      if (client.id) await api.patch(`/clients/${client.id}`, body);
-      else await api.post('/clients', body);
+      const saved = client.id ? (await api.patch<Client>(`/clients/${client.id}`, body)) : await api.post<Client>('/clients', body);
+      if (domains !== null) await api.put(`/clients/${saved.id}/domains`, { domains: domains.split(/[,\s]+/).filter(Boolean) });
       onDone();
     }, 'Client saved');
   return (
@@ -139,6 +145,9 @@ function ClientModal({ client, qboCustomers, onClose, onDone }: { client: Partia
           <Field label="Billing email"><Input value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
           <Field label="Billing reference" hint="e.g. a PO number"><Input value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
         </div>
+        <Field label="Email domains" hint="Outlook meetings with people from these domains suggest this client, e.g. queens.org, qhs.org. Timekeeper also learns them from logged meetings.">
+          <Input value={domainText} onChange={(e) => setDomains(e.target.value)} placeholder="queens.org, qhs.org" />
+        </Field>
         <Field label="Total budget ($)" hint="Optional. Lifetime billing across all engagements; admins get emails as it fills up.">
           <Input inputMode="decimal" value={budgetTotal} onChange={(e) => setBudgetTotal(e.target.value)} />
         </Field>

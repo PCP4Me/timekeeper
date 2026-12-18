@@ -106,6 +106,21 @@ adminRoutes.patch('/users/:id', requireAdmin, async (c) => {
       .bind(next.name, next.email, next.role, next.active, next.reminders_enabled, next.default_pay_rate_cents ?? null, next.reminder_time ?? null, next.reminder_days ?? null, id),
     auditStmt(c.env.DB, actor.id, 'update', 'user', id, before, next),
   ]);
+  // A new default pay rate fills in this person's entries that have no rate yet, in months
+  // that aren't closed (including this month's MinuteDock entries). Specific client rates win.
+  if (next.default_pay_rate_cents && next.default_pay_rate_cents !== before.default_pay_rate_cents) {
+    await c.env.DB
+      .prepare(
+        `UPDATE time_entries SET pay_rate_cents = ?
+          WHERE user_id = ? AND COALESCE(pay_rate_cents, 0) = 0
+            AND substr(work_date, 1, 7) NOT IN (SELECT month FROM periods WHERE status = 'closed')
+            AND NOT EXISTS (SELECT 1 FROM pay_rates p JOIN engagements e ON e.client_id = p.client_id
+                             WHERE e.id = time_entries.engagement_id AND p.user_id = time_entries.user_id
+                               AND (p.engagement_id IS NULL OR p.engagement_id = e.id))`,
+      )
+      .bind(next.default_pay_rate_cents, id)
+      .run();
+  }
   return c.json(next);
 });
 

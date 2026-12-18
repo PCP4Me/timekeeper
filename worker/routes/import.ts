@@ -7,6 +7,7 @@ import type { AppEnv } from '../types';
 import { requireAdmin } from '../auth';
 import { audit, auditStmt } from '../lib/audit';
 import { getSettings } from '../lib/settings';
+import { seedBillingDomains } from '../lib/domains';
 import { localToday } from '../lib/time';
 import { DATE_RE, dollarsToCents, fail, optInt, reqDate, reqStr, toInt } from '../lib/http';
 
@@ -397,6 +398,7 @@ importRoutes.post('/import/minutedock-settings', async (c) => {
   }
 
   for (let i = 0; i < stmts.length; i += 100) await db.batch(stmts.slice(i, i + 100));
+  await seedBillingDomains(c.env);
   if (unknownPeople.size) notes.push(`No one in People is named ${[...unknownPeople].join(', ')}, so their rates were skipped.`);
   await audit(db, actor.id, 'import', 'minutedock-settings', null, null, { counts, notes });
   return c.json({ counts, notes });

@@ -188,6 +188,8 @@ export interface CalendarEvent {
   show_as: string;
   logged: { entry_id: number; minutes: number } | null;
   suggestion: CalendarSuggestion | null;
+  domains: string[];
+  client_hint: { client_id: number; client_name: string; engagement_id: number | null; domain: string } | null;
 }
 
 export interface DayStatus {
