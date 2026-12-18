@@ -35,5 +35,5 @@ export interface AppUser {
 
 export type AppEnv = {
   Bindings: Env;
-  Variables: { user: AppUser };
+  Variables: { user: AppUser; viewer?: AppUser };
 };

@@ -13,6 +13,7 @@ import People from './pages/admin/People';
 import Settings from './pages/admin/Settings';
 import Import from './pages/admin/Import';
 import { money } from './format';
+import { exitViewAs } from './api';
 
 const MAIN_NAV = [
   ['/track', 'Track', false],
@@ -59,6 +60,12 @@ function Shell() {
   );
   return (
     <div className="min-h-screen">
+      {me.viewed_by && (
+        <div className="flex items-center justify-center gap-3 bg-amber-400 px-4 py-2 text-sm font-medium text-amber-950">
+          You ({me.viewed_by}) are viewing Timekeeper as {me.user.name}. This is exactly what they see. Read-only: nothing you click can change their data.
+          <button className="rounded bg-amber-950 px-3 py-1 text-xs font-semibold text-white" onClick={exitViewAs}>Exit</button>
+        </div>
+      )}
       <header className="bg-brand-800">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
           <a href="#/track" className="flex items-center gap-2 font-semibold text-white">

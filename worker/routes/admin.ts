@@ -42,6 +42,7 @@ adminRoutes.get('/me', async (c) => {
     },
     pay_rates: payRates,
     calendar_enabled: graphConfigured(c.env),
+    viewed_by: c.get('viewer')?.name ?? null,
   });
 });
 

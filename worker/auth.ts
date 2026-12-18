@@ -61,7 +61,17 @@ export const requireUser = createMiddleware<AppEnv>(async (c, next) => {
   }
   if (!user) fail(403, `${email} is not set up in Timekeeper yet. Ask Marc or Erin to add you.`);
   if (!user.active) fail(403, 'Your Timekeeper account is turned off. Ask Marc or Erin if this is a mistake.');
-  c.set('user', user);
+  // Admins can look at the app as someone else ("View as"), read-only.
+  const viewAs = c.req.header('x-view-as');
+  if (viewAs && user.role === 'admin' && Number(viewAs) !== user.id) {
+    const target = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(Number(viewAs)).first<AppUser>();
+    if (!target) fail(404, 'That person no longer exists. Exit View as.');
+    if (c.req.method !== 'GET' && c.req.method !== 'HEAD') fail(403, `You're viewing as ${target.name}, which is read-only. Exit View as to make changes.`);
+    c.set('viewer', user);
+    c.set('user', target);
+  } else {
+    c.set('user', user);
+  }
   await next();
 });
 

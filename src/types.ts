@@ -17,6 +17,8 @@ export interface Me {
   settings: { timezone: string; entry_window_days: number; mileage_rate_cents: number; long_timer_hours: number };
   pay_rates: { rate_cents: number; effective_from: string; client_name: string; engagement_name: string | null }[];
   calendar_enabled: boolean;
+  /** Set when an admin is looking at the app as this person (read-only). */
+  viewed_by: string | null;
 }
 
 export interface Client {

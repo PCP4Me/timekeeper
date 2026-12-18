@@ -6,8 +6,22 @@ export class ApiError extends Error {
   }
 }
 
+/** Admin "View as": #/track?as=5 switches the session to that person, read-only, until Exit. */
+const VIEW_AS_KEY = 'tk.viewAs';
+{
+  const m = window.location.hash.match(/[?&]as=(\d+)/);
+  if (m) sessionStorage.setItem(VIEW_AS_KEY, m[1]);
+}
+export function exitViewAs(): void {
+  sessionStorage.removeItem(VIEW_AS_KEY);
+  window.location.hash = '/admin/people';
+  window.location.reload();
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method, headers: {}, credentials: 'same-origin' };
+  const viewAs = sessionStorage.getItem(VIEW_AS_KEY);
+  if (viewAs) (init.headers as Record<string, string>)['x-view-as'] = viewAs;
   if (body instanceof FormData) {
     init.body = body;
   } else if (body !== undefined) {
