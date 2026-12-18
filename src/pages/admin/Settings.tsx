@@ -106,6 +106,13 @@ export default function Settings() {
                 <Field label="Message" hint="{first_name}, {week}, {meetings}, {meeting_hours}, {logged_hours} and {window_days} are filled in. A blank line starts a new paragraph. Each person can have their own time and days, or none, under People.">
                   <Textarea rows={5} value={s.reminder_body} onChange={(e) => set({ reminder_body: e.target.value })} />
                 </Field>
+                <div className="flex items-center gap-3">
+                  <Button size="sm" onClick={() => run(async () => {
+                    const r = await api.post<{ to: string; meetings: number; meeting_hours: string; logged_hours: string }>('/admin/test-reminder');
+                    alert(`Test reminder sent to ${r.to}. Your last 7 days: ${r.meetings} meetings (${r.meeting_hours} h), ${r.logged_hours} h logged.`);
+                  })}>Send a test to me</Button>
+                  <span className="text-xs text-stone-500">Uses the saved wording and your own calendar. Save first if you changed it.</span>
+                </div>
               </div>
             )}
             <Field label="Alert recipients" hint="Margin, pace and month-close emails. Blank = every admin."><Input value={recipients} placeholder="marc@…, erin@…" onChange={(e) => setRecipients(e.target.value)} /></Field>

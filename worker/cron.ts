@@ -4,7 +4,7 @@
  */
 import type { Env } from './types';
 import { getSettings, type Settings } from './lib/settings';
-import { emailLayout, escapeHtml, sendOnce } from './lib/email';
+import { emailConfigured, emailLayout, escapeHtml, sendEmail, sendOnce } from './lib/email';
 import { engagementStats, totalBudgets } from './lib/billing';
 import { dollars } from './lib/money';
 import { addDays, isWeekday, monthOf, previousMonth, zonedParts } from './lib/time';
@@ -147,6 +147,39 @@ async function dailyReminders(env: Env, settings: Settings, local: ReturnType<ty
     await sendOnce(env, 'daily_reminder', key, [u.email], subject,
       emailLayout(subject, textToHtml(fillTemplate(settings.reminder_body, vars)), env.APP_URL));
   }
+}
+
+/**
+ * A sample reminder sent to one admin with their own last-7-days numbers, sent whether or not
+ * they would get one for real, so the wording and the Mail.Send setup can be checked.
+ */
+export async function sendTestReminder(env: Env, user: { id: number; email: string; name: string }): Promise<{ meetings: number; meeting_hours: string; logged_hours: string; would_send: boolean }> {
+  if (!emailConfigured(env)) throw new Error('Email is not set up (GRAPH_* secrets or MAIL_FROM missing)');
+  const settings = await getSettings(env.DB);
+  const local = zonedParts(new Date(), settings.timezone);
+  const from = addDays(local.date, -7);
+  const to = addDays(local.date, -1);
+  const logged = await env.DB.prepare('SELECT COALESCE(SUM(minutes), 0) AS m FROM time_entries WHERE user_id = ? AND work_date BETWEEN ? AND ?')
+    .bind(user.id, from, to).first<{ m: number }>();
+  const loggedMin = logged?.m ?? 0;
+  const meetings = (await fetchEvents(env, user.email, from, to, settings.timezone)).filter((e) => isMeeting(e, user.email));
+  const meetingMin = meetings.reduce((n, e) => n + eventMinutes(e), 0);
+  const vars = {
+    first_name: user.name.split(' ')[0],
+    date: local.date,
+    week: `${shortDate(from)} to ${shortDate(to)}`,
+    meetings: String(meetings.length),
+    meeting_hours: (Math.round(meetingMin / 6) / 10).toFixed(1),
+    logged_hours: (Math.round(loggedMin / 6) / 10).toFixed(1),
+    window_days: String(settings.entry_window_days),
+  };
+  const wouldSend = meetings.length > 0 && loggedMin < meetingMin;
+  const subject = `[Test] ${fillTemplate(settings.reminder_subject, vars)}`;
+  const note = `<p style="background:#fef3c7;padding:8px 12px;border-radius:6px;font-size:13px">Test copy for ${escapeHtml(user.name)}, with your own numbers. ${wouldSend
+    ? 'With these numbers you would get this reminder on Monday.'
+    : meetings.length ? 'You logged at least as many hours as your meetings, so you would not get this reminder for real.' : 'You had no meetings with others last week, so you would not get this reminder for real.'}</p>`;
+  await sendEmail(env, [user.email], subject, emailLayout(subject.replace('[Test] ', ''), note + textToHtml(fillTemplate(settings.reminder_body, vars)), env.APP_URL));
+  return { meetings: meetings.length, meeting_hours: vars.meeting_hours, logged_hours: vars.logged_hours, would_send: wouldSend };
 }
 
 /** Email the person (and admins) when a timer has run past the limit. */

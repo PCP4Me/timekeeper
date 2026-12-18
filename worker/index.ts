@@ -18,7 +18,7 @@ import { billRoutes } from './routes/bills';
 import { importRoutes } from './routes/import';
 import { minuteDockApiRoutes } from './routes/minutedockApi';
 import { calendarRoutes } from './routes/calendar';
-import { runScheduled } from './cron';
+import { runScheduled, sendTestReminder } from './cron';
 import { ensureMigrated } from './lib/migrate';
 
 const app = new Hono<AppEnv>().basePath('/api');
@@ -64,6 +64,16 @@ app.route('/', calendarRoutes);
 app.post('/admin/run-jobs', requireAdmin, async (c) => {
   await runScheduled(c.env);
   return c.json({ ok: true });
+});
+
+/** Send the signed-in admin a sample of the weekly reminder, with their own calendar numbers. */
+app.post('/admin/test-reminder', requireAdmin, async (c) => {
+  const u = c.get('user');
+  try {
+    return c.json({ ok: true, to: u.email, ...(await sendTestReminder(c.env, u)) });
+  } catch (err) {
+    return c.json({ error: `The test email did not send: ${(err as Error).message}` }, 502);
+  }
 });
 
 app.notFound((c) => c.json({ error: 'Not found' }, 404));
