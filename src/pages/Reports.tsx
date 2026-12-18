@@ -117,7 +117,8 @@ function FilterBar({ f, set, people = true }: { f: Filters; set: (p: Partial<Fil
 // ------------------------------------------------------------------ time report
 
 interface TimeRow { id: number; work_date: string; worker: string; client: string; engagement: string; work_type: string; task: string; minutes: number; billed_minutes?: number; amount_cents?: number; cost_cents: number; notes: string; status: string; source: string }
-interface Group { key: string; label: string; minutes: number; billed_minutes?: number; amount_cents?: number; cost_cents: number; entries: number }
+interface Group { key: string; label: string; minutes: number; billed_minutes?: number; amount_cents?: number; fee_cents?: number; cost_cents: number; payable_cents?: number; net_cents?: number; entries: number }
+interface Money { hourly_cents: number; fee_cents: number; fees_included: boolean; billable_cents: number; payable_cents: number; net_cents: number; net_pct: number | null; missing_pay_hours: number }
 
 function TimeReport() {
   const { isAdmin } = useApp();
@@ -125,7 +126,7 @@ function TimeReport() {
   const [groupBy, setGroupBy] = useState('client');
   const query = qs({ ...f, group_by: groupBy });
   const [data, error, , loading] = useLoad(
-    () => api.get<{ totals: { minutes: number; billed_minutes?: number; amount_cents?: number; cost_cents: number }; groups: Group[]; rows: TimeRow[]; truncated: boolean }>(`/reports/time${query}`),
+    () => api.get<{ totals: { minutes: number; billed_minutes?: number; amount_cents?: number; cost_cents: number }; money?: Money; groups: Group[]; rows: TimeRow[]; truncated: boolean }>(`/reports/time${query}`),
     [query],
   );
   const exportQs = qs({ ...f });
@@ -146,18 +147,33 @@ function TimeReport() {
       <ErrorNote error={error} />
       {loading && !data ? <Spinner /> : data && (
         <>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <Stat label="Hours" value={hrs(data.totals.minutes)} />
-            {isAdmin ? (
-              <>
-                <Stat label="Billed hours" value={hrs(data.totals.billed_minutes ?? 0)} sub="After rounding" />
-                <Stat label="Billed amount" value={money(data.totals.amount_cents ?? 0)} sub="Hourly work only" />
-                <Stat label="Contractor cost" value={money(data.totals.cost_cents)} />
-              </>
-            ) : (
+          {isAdmin && data.money ? (
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <Stat label="Hours" value={hrs(data.totals.minutes)} sub={`${hrs(data.totals.billed_minutes ?? 0)} billed after rounding`} />
+              <Stat
+                label="Billable"
+                value={money(data.money.billable_cents)}
+                sub={data.money.fees_included
+                  ? `${money(data.money.hourly_cents)} hourly + ${money(data.money.fee_cents)} retainers`
+                  : 'Hourly only: retainers show without a person, work type or task filter'}
+              />
+              <Stat
+                label="Payable"
+                value={money(data.money.payable_cents)}
+                sub={data.money.missing_pay_hours ? `${data.money.missing_pay_hours} hours have no pay rate yet` : 'Contractor pay, exact minutes'}
+              />
+              <Stat
+                label="Net expected"
+                value={money(data.money.net_cents)}
+                sub={data.money.net_pct !== null ? `${data.money.net_pct}% of billable` : undefined}
+              />
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <Stat label="Hours" value={hrs(data.totals.minutes)} />
               <Stat label="My pay" value={money(data.totals.cost_cents)} />
-            )}
-          </div>
+            </div>
+          )}
           <Card
             title="Summary"
             actions={
@@ -170,15 +186,21 @@ function TimeReport() {
           >
             {!data.groups.length ? <Empty>No time matches these filters.</Empty> : (
               <Table>
-                <thead><tr><th>Group</th><th className="text-right!">Entries</th><th className="text-right!">Hours</th>{isAdmin && <><th className="text-right!">Billed hrs</th><th className="text-right!">Amount</th></>}<th className="text-right!">{isAdmin ? 'Cost' : 'Pay'}</th></tr></thead>
+                <thead><tr><th>Group</th><th className="text-right!">Entries</th><th className="text-right!">Hours</th>{isAdmin ? <><th className="text-right!">Billed hrs</th><th className="text-right!">Billable</th><th className="text-right!">Payable</th><th className="text-right!">Net</th></> : <th className="text-right!">Pay</th>}</tr></thead>
                 <tbody>
                   {data.groups.map((g) => (
                     <tr key={g.key}>
                       <td>{g.label}</td>
                       <td className="tabular text-right">{g.entries}</td>
                       <td className="tabular text-right">{hrs(g.minutes)}</td>
-                      {isAdmin && <><td className="tabular text-right">{hrs(g.billed_minutes ?? 0)}</td><td className="tabular text-right">{money(g.amount_cents ?? 0)}</td></>}
-                      <td className="tabular text-right">{money(g.cost_cents)}</td>
+                      {isAdmin ? (
+                        <>
+                          <td className="tabular text-right">{hrs(g.billed_minutes ?? 0)}</td>
+                          <td className="tabular text-right" title={g.fee_cents ? `${money(g.amount_cents ?? 0)} hourly + ${money(g.fee_cents)} retainer` : undefined}>{money((g.amount_cents ?? 0) + (g.fee_cents ?? 0))}</td>
+                          <td className="tabular text-right">{money(g.payable_cents ?? 0)}</td>
+                          <td className={cx('tabular text-right font-medium', (g.net_cents ?? 0) < 0 && 'text-red-700')}>{money(g.net_cents ?? 0)}</td>
+                        </>
+                      ) : <td className="tabular text-right">{money(g.cost_cents)}</td>}
                     </tr>
                   ))}
                 </tbody>

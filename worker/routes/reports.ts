@@ -6,7 +6,7 @@ import { requireAdmin } from '../auth';
 import { getSettings } from '../lib/settings';
 import { DATE_RE, fail, reqMonth, toInt } from '../lib/http';
 import { amountCents, billAmountCents, hours, roundUpMinutes } from '../lib/money';
-import { localToday, monthOf, monthRange } from '../lib/time';
+import { localToday, monthOf, monthRange, nextMonth } from '../lib/time';
 import { toCsv } from '../lib/csv';
 
 export const reportRoutes = new Hono<AppEnv>();
@@ -126,6 +126,34 @@ const GROUPS: Record<string, (r: ReportRow) => [string, string]> = {
   date: (r) => [r.work_date, r.work_date],
 };
 
+interface FeeMonth { engagement_id: number; client_id: number; client: string; engagement: string; month: string; fee_cents: number }
+
+/**
+ * Retainer revenue: each fixed-fee engagement's monthly fee for every month the range
+ * touches, within the engagement's start and end dates. Counted in the month the fee
+ * covers, whatever month it's invoiced in.
+ */
+async function feeMonths(db: D1Database, f: Filters): Promise<FeeMonth[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT e.id AS engagement_id, c.id AS client_id, c.name AS client, e.name AS engagement, e.monthly_fee_cents, e.start_date, e.end_date
+         FROM engagements e JOIN clients c ON c.id = e.client_id
+        WHERE e.billing_model = 'fixed_fee' AND e.monthly_fee_cents > 0
+          AND (? IS NULL OR c.id = ?) AND (? IS NULL OR e.id = ?)`,
+    )
+    .bind(f.client_id, f.client_id, f.engagement_id, f.engagement_id)
+    .all<{ engagement_id: number; client_id: number; client: string; engagement: string; monthly_fee_cents: number; start_date: string | null; end_date: string | null }>();
+  const out: FeeMonth[] = [];
+  for (let m = monthOf(f.from); m <= monthOf(f.to); m = nextMonth(m)) {
+    for (const e of results) {
+      if (e.start_date && monthOf(e.start_date) > m) continue;
+      if (e.end_date && monthOf(e.end_date) < m) continue;
+      out.push({ engagement_id: e.engagement_id, client_id: e.client_id, client: e.client, engagement: e.engagement, month: m, fee_cents: e.monthly_fee_cents });
+    }
+  }
+  return out;
+}
+
 reportRoutes.get('/reports/time', async (c) => {
   const user = c.get('user');
   const settings = await getSettings(c.env.DB);
@@ -134,23 +162,57 @@ reportRoutes.get('/reports/time', async (c) => {
   const groupBy = c.req.query('group_by') ?? '';
   const admin = user.role === 'admin';
 
+  // Payable follows the same rule as the margin report: the owner's own time counts as cost
+  // only when the setting says so.
+  const payable = (r: ReportRow) => (settings.owner_time_counts_as_cost || r.worker_role !== 'admin' ? r.cost_cents : 0);
   const totals = rows.reduce(
     (t, r) => ({
       minutes: t.minutes + r.minutes, billed_minutes: t.billed_minutes + r.billed_minutes,
       amount_cents: t.amount_cents + r.amount_cents, cost_cents: t.cost_cents + r.cost_cents,
+      payable_cents: t.payable_cents + payable(r),
+      missing_pay_minutes: t.missing_pay_minutes + (!r.pay_rate_cents && (settings.owner_time_counts_as_cost || r.worker_role !== 'admin') ? r.minutes : 0),
     }),
-    { minutes: 0, billed_minutes: 0, amount_cents: 0, cost_cents: 0 },
+    { minutes: 0, billed_minutes: 0, amount_cents: 0, cost_cents: 0, payable_cents: 0, missing_pay_minutes: 0 },
   );
+  // Retainers belong to a client and month, not to a person, work type or task.
+  const feesApply = admin && f.user_id === null && f.work_type_id === null && f.task_id === null && !f.billable_only;
+  const fees = feesApply ? await feeMonths(c.env.DB, f) : [];
+  const feeCents = fees.reduce((n, x) => n + x.fee_cents, 0);
+  const money = {
+    hourly_cents: totals.amount_cents,
+    fee_cents: feeCents,
+    fees_included: feesApply,
+    billable_cents: totals.amount_cents + feeCents,
+    payable_cents: totals.payable_cents,
+    net_cents: totals.amount_cents + feeCents - totals.payable_cents,
+    net_pct: totals.amount_cents + feeCents ? Math.round(((totals.amount_cents + feeCents - totals.payable_cents) / (totals.amount_cents + feeCents)) * 1000) / 10 : null,
+    missing_pay_hours: Math.round((totals.missing_pay_minutes / 60) * 100) / 100,
+  };
 
   let groups: unknown[] = [];
   if (GROUPS[groupBy]) {
-    const map = new Map<string, { key: string; label: string; minutes: number; billed_minutes: number; amount_cents: number; cost_cents: number; entries: number }>();
+    type G = { key: string; label: string; minutes: number; billed_minutes: number; amount_cents: number; fee_cents: number; cost_cents: number; payable_cents: number; net_cents: number; entries: number };
+    const map = new Map<string, G>();
+    const blank = (key: string, label: string): G => ({ key, label, minutes: 0, billed_minutes: 0, amount_cents: 0, fee_cents: 0, cost_cents: 0, payable_cents: 0, net_cents: 0, entries: 0 });
     for (const r of rows) {
       const [key, label] = GROUPS[groupBy](r);
-      const g = map.get(key) ?? { key, label, minutes: 0, billed_minutes: 0, amount_cents: 0, cost_cents: 0, entries: 0 };
-      g.minutes += r.minutes; g.billed_minutes += r.billed_minutes; g.amount_cents += r.amount_cents; g.cost_cents += r.cost_cents; g.entries++;
+      const g = map.get(key) ?? blank(key, label);
+      g.minutes += r.minutes; g.billed_minutes += r.billed_minutes; g.amount_cents += r.amount_cents; g.cost_cents += r.cost_cents;
+      g.payable_cents += payable(r); g.entries++;
       map.set(key, g);
     }
+    // Retainer fees land on their client, engagement or month; other groupings get one line for them.
+    for (const x of fees) {
+      const [key, label] =
+        groupBy === 'client' ? [String(x.client_id), x.client]
+        : groupBy === 'engagement' ? [String(x.engagement_id), `${x.client} / ${x.engagement}`]
+        : groupBy === 'month' ? [x.month, x.month]
+        : ['retainers', 'Retainer fees (fixed monthly)'];
+      const g = map.get(key) ?? blank(key, label);
+      g.fee_cents += x.fee_cents;
+      map.set(key, g);
+    }
+    for (const g of map.values()) g.net_cents = g.amount_cents + g.fee_cents - g.payable_cents;
     groups = [...map.values()]
       .sort((a, b) => (groupBy === 'month' || groupBy === 'date' ? a.key.localeCompare(b.key) : b.minutes - a.minutes))
       .map((g) => (admin ? g : { key: g.key, label: g.label, minutes: g.minutes, cost_cents: g.cost_cents, entries: g.entries }));
@@ -158,6 +220,7 @@ reportRoutes.get('/reports/time', async (c) => {
   return c.json({
     filters: f,
     totals: admin ? totals : { minutes: totals.minutes, cost_cents: totals.cost_cents },
+    ...(admin ? { money } : {}),
     groups,
     rows: rows.slice(0, 2000).map((r) => viewRow(r, user)),
     truncated: rows.length > 2000,
@@ -228,6 +291,13 @@ reportRoutes.get('/reports/margin', requireAdmin, async (c) => {
     if (settings.owner_time_counts_as_cost || r.worker_role !== 'admin') g.cost_cents += r.cost_cents;
     if (!r.pay_rate_cents) g.missing_pay_rate = true;
     map.set(key, g);
+  }
+  // A retainer month with no time logged still earns its fee.
+  for (const x of await feeMonths(c.env.DB, { ...f, user_id: null })) {
+    const key = `${x.month}|${x.engagement_id}`;
+    if (!map.has(key)) {
+      map.set(key, { month: x.month, engagement_id: x.engagement_id, client: x.client, engagement: x.engagement, billing_model: 'fixed_fee', hours: 0, billed_cents: x.fee_cents, cost_cents: 0, missing_pay_rate: false });
+    }
   }
   const out = [...map.values()]
     .map((g) => ({
