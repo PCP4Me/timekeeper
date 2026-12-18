@@ -73,6 +73,7 @@ export default function People() {
                 <tr key={u.id} className="align-top">
                   <td>
                     <div className="font-medium">{u.name} {!u.active && <Badge>Off</Badge>} {!u.reminders_enabled && u.active ? <Badge>No reminders</Badge> : null}</div>
+                    {u.bills_as && <div className="text-xs text-stone-500">Bills as {u.bills_as}</div>}
                     <div className="text-xs text-stone-500">{u.email}</div>
                     <button className="text-xs text-stone-600 hover:underline" onClick={() => setRoleFor(u)}>
                       {role?.role_name ? <>Role: <span className="font-medium">{role.role_name}</span></> : <span className="text-brand-700">+ Set role</span>}
@@ -247,13 +248,14 @@ function UserModal({ user, selfId, onClose, onDone }: { user: Partial<User>; sel
   const [active, setActive] = useState(user.active !== 0);
   const [reminders, setReminders] = useState(user.reminders_enabled !== 0);
   const [defaultPay, setDefaultPay] = useState(centsToInput(user.default_pay_rate_cents));
+  const [billsAs, setBillsAs] = useState(user.bills_as ?? '');
   const [ownSchedule, setOwnSchedule] = useState(!!(user.reminder_time || user.reminder_days));
   const [remTime, setRemTime] = useState(user.reminder_time ?? '16:30');
   const [remDays, setRemDays] = useState<number[]>(user.reminder_days ? JSON.parse(user.reminder_days) : [1, 2, 3, 4, 5]);
   const { busy, run } = useAction();
   const save = () => run(async () => {
     const body = {
-      name, email, role, active, reminders_enabled: reminders, default_pay_rate: defaultPay || null,
+      name, email, role, active, reminders_enabled: reminders, default_pay_rate: defaultPay || null, bills_as: billsAs,
       reminder_time: ownSchedule ? remTime : null, reminder_days: ownSchedule ? remDays : null,
     };
     if (user.id) await api.patch(`/users/${user.id}`, body); else await api.post('/users', body);
@@ -264,6 +266,9 @@ function UserModal({ user, selfId, onClose, onDone }: { user: Partial<User>; sel
       <div className="space-y-3">
         <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} /></Field>
         <Field label="Microsoft 365 email"><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
+        <Field label="Bills as" hint="The name on their bills, e.g. Kuleana Consulting, LLC for Emily. Blank = their own name.">
+          <Input value={billsAs} placeholder={name} onChange={(e) => setBillsAs(e.target.value)} />
+        </Field>
         <Field label="Access" hint="Admins see every rate, everyone's time, and month end.">
           <Select value={role} disabled={user.id === selfId} onChange={(e) => setRole(e.target.value as 'admin' | 'contractor')}>
             <option value="contractor">Contractor</option>

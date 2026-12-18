@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useApp, useRoute } from '../state';
 import { Badge, Button, Card, Empty, ErrorNote, Input, Modal, Spinner, Table, Textarea, cx, useAction, useLoad } from '../components/ui';
 import { money, monthLabel, shiftMonth } from '../format';
+import { BILL_STATUS } from './Bill';
 
 interface ClientRow {
   key: string; client_id: number; client_name: string; engagement_id: number | null; engagements: string[];
@@ -16,7 +17,7 @@ export default function MonthEnd() {
   const { me } = useApp();
   const { params } = useRoute();
   const [month, setMonth] = useState(params.get('month') ?? shiftMonth(me.today.slice(0, 7), -1));
-  const [tab, setTab] = useState<'clients' | 'contractors'>('clients');
+  const [tab, setTab] = useState<'clients' | 'contractors'>(params.get('tab') === 'contractors' ? 'contractors' : 'clients');
   const [refresh, setRefresh] = useState(0);
   const [data, error, , loading] = useLoad(() => api.get<Summary>(`/monthend/${month}`), [month, refresh]);
   const [preview, setPreview] = useState<string | null>(null);
@@ -293,25 +294,40 @@ function WriteDown({ line, onSave }: { line: Line; onSave: (minutes: number | nu
 
 interface Person { user_id: number; worker: string; hours: number; pay_cents: number; expense_cents: number; late_entries: number; missing_pay_rate: boolean; lines: { client: string; engagement: string; hours: number; pay_rate_cents: number; pay_cents: number }[]; approval: { approved_at: string; approved_by_name: string; note: string; hours: number; pay_cents: number } | null }
 
+interface BillRow { user_id: number; name: string; bills_as: string; minutes: number; total_cents: number; status: 'submitted' | 'approved' | 'returned'; submitted_at: string; note: string; return_reason: string | null; reviewed_by_name: string | null }
+
 function ContractorCheck({ month }: { month: string }) {
   const [refresh, setRefresh] = useState(0);
   const [data, error, , loading] = useLoad(() => api.get<{ people: Person[] }>(`/monthend/${month}/contractors`), [month, refresh]);
+  const [bills] = useLoad(() => api.get<BillRow[]>(`/admin/bills?month=${month}`), [month, refresh]);
   const { run } = useAction();
+  const reload = () => setRefresh((n) => n + 1);
   const approve = (p: Person) => {
     const note = prompt(`Mark ${p.worker}'s invoice as matching ${p.hours.toFixed(2)} h / ${money(p.pay_cents + p.expense_cents)}? Optional note:`, '');
     if (note === null) return;
-    run(async () => { await api.post(`/monthend/${month}/contractors/${p.user_id}/approve`, { note }); setRefresh((n) => n + 1); }, 'Marked as matched');
+    run(async () => { await api.post(`/monthend/${month}/contractors/${p.user_id}/approve`, { note }); reload(); }, 'Marked as matched');
   };
-  const undo = (p: Person) => run(async () => { await api.del(`/monthend/${month}/contractors/${p.user_id}/approve`); setRefresh((n) => n + 1); });
+  const undo = (p: Person) => run(async () => { await api.del(`/monthend/${month}/contractors/${p.user_id}/approve`); reload(); });
+  const approveBill = (b: BillRow) => {
+    if (!confirm(`Approve the bill from ${b.bills_as} for ${money(b.total_cents)}?`)) return;
+    run(async () => { await api.post(`/admin/bills/${b.user_id}/${month}/approve`); reload(); }, 'Bill approved');
+  };
+  const returnBill = (b: BillRow) => {
+    const reason = prompt(`Send ${b.name}'s bill back? Their ${monthLabel(month)} time unlocks and they get an email. What needs to change?`, '');
+    if (reason === null) return;
+    run(async () => { await api.post(`/admin/bills/${b.user_id}/${month}/return`, { reason }); reload(); }, 'Bill sent back');
+  };
+  const billFor = (userId: number) => bills?.find((b) => b.user_id === userId) ?? null;
   return (
-    <Card title="Compare each contractor's invoice to their logged time">
+    <Card title="Compare each contractor's bill to their logged time">
       <ErrorNote error={error} />
       {loading && !data ? <Spinner /> : !data?.people.length ? <Empty>No contractor time this month.</Empty> : (
         <Table>
-          <thead><tr><th>Person</th><th>By engagement</th><th className="text-right!">Hours</th><th className="text-right!">Pay</th><th className="text-right!">Expenses</th><th className="text-right!">Should invoice</th><th>Check</th></tr></thead>
+          <thead><tr><th>Person</th><th>By engagement</th><th className="text-right!">Hours</th><th className="text-right!">Pay</th><th className="text-right!">Expenses</th><th className="text-right!">Should bill</th><th>Bill</th><th>Check</th></tr></thead>
           <tbody>
             {data.people.map((p) => {
               const changed = p.approval && (Math.abs(p.approval.hours - p.hours) > 0.001 || p.approval.pay_cents !== p.pay_cents);
+              const bill = billFor(p.user_id);
               return (
                 <tr key={p.user_id} className="align-top">
                   <td className="font-medium">{p.worker}{p.missing_pay_rate && <div><Badge tone="amber">Missing pay rate</Badge></div>}{p.late_entries > 0 && <div><Badge tone="amber">{p.late_entries} late</Badge></div>}</td>
@@ -320,6 +336,22 @@ function ContractorCheck({ month }: { month: string }) {
                   <td className="tabular text-right">{money(p.pay_cents)}</td>
                   <td className="tabular text-right">{money(p.expense_cents)}</td>
                   <td className="tabular text-right font-semibold">{money(p.pay_cents + p.expense_cents)}</td>
+                  <td className="text-xs">
+                    {!bill ? <span className="text-stone-400">Not submitted</span> : (
+                      <div className="space-y-1">
+                        <Badge tone={BILL_STATUS[bill.status][1]}>{BILL_STATUS[bill.status][0]}</Badge>
+                        <div className="text-stone-600">{bill.bills_as}: {money(bill.total_cents)}</div>
+                        {bill.total_cents !== p.pay_cents + p.expense_cents && bill.status !== 'returned' && <div><Badge tone="amber">Time changed since</Badge></div>}
+                        {bill.note && <div className="text-stone-600">“{bill.note}”</div>}
+                        {bill.status === 'returned' && bill.return_reason && <div className="text-stone-500">Why: {bill.return_reason}</div>}
+                        <div className="flex flex-wrap gap-1">
+                          <a className="text-brand-700 underline" href={`#/bill?user=${bill.user_id}&month=${month}`}>View</a>
+                          {bill.status === 'submitted' && <Button size="sm" variant="primary" onClick={() => approveBill(bill)}>Approve</Button>}
+                          {bill.status !== 'returned' && <Button size="sm" variant="ghost" onClick={() => returnBill(bill)}>Send back</Button>}
+                        </div>
+                      </div>
+                    )}
+                  </td>
                   <td>
                     {p.approval ? (
                       <div className="space-y-1 text-xs">

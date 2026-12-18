@@ -211,10 +211,18 @@ timeRoutes.get('/time/days', async (c) => {
         .all<{ work_date: string }>()
     ).results.map((r) => r.work_date),
   );
+  const billed = new Set(
+    (
+      await c.env.DB.prepare("SELECT month FROM contractor_bills WHERE user_id = ? AND status IN ('submitted', 'approved')")
+        .bind(user.id)
+        .all<{ month: string }>()
+    ).results.map((r) => r.month),
+  );
   const days: { date: string; writable: boolean; reason: string | null }[] = [];
   for (let d = from; d <= to; d = addDays(d, 1)) {
     let reason: string | null = null;
     if (closed.has(monthOf(d))) reason = `${monthOf(d)} is closed`;
+    else if (billed.has(monthOf(d))) reason = `Your ${monthOf(d)} bill is in`;
     else if (user.role !== 'admin' && d > today) reason = 'Future date';
     else if (user.role !== 'admin' && d < earliest && !unlocked.has(d)) reason = `Older than ${settings.entry_window_days} days. Ask an admin to unlock it.`;
     days.push({ date: d, writable: !reason, reason });

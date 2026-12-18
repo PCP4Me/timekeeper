@@ -8,6 +8,7 @@ export interface User {
   default_pay_rate_cents?: number | null;
   reminder_time?: string | null;
   reminder_days?: string | null;
+  bills_as?: string | null;
 }
 
 export interface Me {

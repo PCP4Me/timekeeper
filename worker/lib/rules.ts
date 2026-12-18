@@ -33,6 +33,15 @@ export async function assertCanWriteDate(
   if (await isMonthClosed(db, monthOf(date))) {
     fail(409, `${monthOf(date)} is closed. An admin has to reopen the month before it can change.`);
   }
+  const bill = await db
+    .prepare("SELECT status FROM contractor_bills WHERE user_id = ? AND month = ? AND status IN ('submitted', 'approved')")
+    .bind(ownerId, monthOf(date))
+    .first<{ status: string }>();
+  if (bill) {
+    fail(409, actor.id === ownerId
+      ? `Your bill for ${monthOf(date)} is in, so that month is locked. Ask Marc or Erin to send it back if something needs to change.`
+      : `This person's bill for ${monthOf(date)} is ${bill.status}. Send it back from Month end first, so the bill and the time stay the same.`);
+  }
   if (actor.role === 'admin') return;
   if (ownerId !== actor.id) fail(403, 'You can only change your own entries');
   const today = localToday(settings.timezone);

@@ -6,6 +6,7 @@ import Week from './pages/Week';
 import Reports from './pages/Reports';
 import Dashboard, { Team } from './pages/Dashboard';
 import MonthEnd from './pages/MonthEnd';
+import Bill from './pages/Bill';
 import Clients from './pages/admin/Clients';
 import WorkTypes from './pages/admin/WorkTypes';
 import People from './pages/admin/People';
@@ -17,6 +18,7 @@ const MAIN_NAV = [
   ['/track', 'Track', false],
   ['/week', 'Week', false],
   ['/reports', 'Reports', false],
+  ['/bill', 'My bill', false],
   ['/dashboard', 'Dashboard', true],
   ['/team', 'Team', true],
   ['/monthend', 'Month end', true],
@@ -34,10 +36,11 @@ function Shell() {
   const { me, isAdmin } = useApp();
   const { path } = useRoute();
   const page = (() => {
-    if (!isAdmin && !['/track', '/week', '/reports'].includes(path)) return <Track />;
+    if (!isAdmin && !['/track', '/week', '/reports', '/bill'].includes(path)) return <Track />;
     switch (path) {
       case '/week': return <Week />;
       case '/reports': return <Reports />;
+      case '/bill': return <Bill />;
       case '/dashboard': return <Dashboard />;
       case '/team': return <Team />;
       case '/monthend': return <MonthEnd />;

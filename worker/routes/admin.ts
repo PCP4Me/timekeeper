@@ -5,7 +5,7 @@ import type { AppEnv } from '../types';
 import { requireAdmin } from '../auth';
 import { getSettings, saveSettings, validateSettings } from '../lib/settings';
 import { audit, auditStmt } from '../lib/audit';
-import { bool01, dollarsToCents, fail, optInt, reqDate, reqMonth, reqStr, toInt } from '../lib/http';
+import { bool01, dollarsToCents, fail, optInt, optStr, reqDate, reqMonth, reqStr, toInt } from '../lib/http';
 import { addDays, localToday, monthOf, monthRange, weekStart } from '../lib/time';
 import { engagementStats } from '../lib/billing';
 import { emailConfigured } from '../lib/email';
@@ -76,9 +76,9 @@ adminRoutes.post('/users', requireAdmin, async (c) => {
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail(422, 'Enter a valid email address');
   const role = b.role === 'admin' ? 'admin' : 'contractor';
   const row = (await c.env.DB
-    .prepare('INSERT INTO users (email, name, role, reminders_enabled, default_pay_rate_cents, reminder_time, reminder_days) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *')
+    .prepare('INSERT INTO users (email, name, role, reminders_enabled, default_pay_rate_cents, reminder_time, reminder_days, bills_as) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *')
     .bind(email, reqStr(b.name, 'Name', 200), role, bool01(b.reminders_enabled, 1), dollarsToCents(b.default_pay_rate, 'Default pay rate'),
-      parseReminderTime(b.reminder_time), parseReminderDays(b.reminder_days))
+      parseReminderTime(b.reminder_time), parseReminderDays(b.reminder_days), optStr(b.bills_as, 200).trim() || null)
     .first()
     .catch((e: Error) => fail(409, e.message.includes('UNIQUE') ? 'Someone with that email already exists' : e.message))) as { id: number };
   await audit(c.env.DB, actor.id, 'create', 'user', row.id, null, row);
@@ -100,6 +100,7 @@ adminRoutes.patch('/users/:id', requireAdmin, async (c) => {
   if (b.default_pay_rate !== undefined) next.default_pay_rate_cents = dollarsToCents(b.default_pay_rate, 'Default pay rate');
   if (b.reminder_time !== undefined) next.reminder_time = parseReminderTime(b.reminder_time);
   if (b.reminder_days !== undefined) next.reminder_days = parseReminderDays(b.reminder_days);
+  if (b.bills_as !== undefined) next.bills_as = optStr(b.bills_as, 200).trim() || null;
   if (id === actor.id && (next.role !== 'admin' || !next.active)) fail(422, 'You cannot remove your own admin access');
   if (before.role === 'admin' && (next.role !== 'admin' || !next.active)) {
     const admins = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1").first<{ n: number }>();
@@ -107,8 +108,8 @@ adminRoutes.patch('/users/:id', requireAdmin, async (c) => {
   }
   await c.env.DB.batch([
     c.env.DB
-      .prepare('UPDATE users SET name = ?, email = ?, role = ?, active = ?, reminders_enabled = ?, default_pay_rate_cents = ?, reminder_time = ?, reminder_days = ? WHERE id = ?')
-      .bind(next.name, next.email, next.role, next.active, next.reminders_enabled, next.default_pay_rate_cents ?? null, next.reminder_time ?? null, next.reminder_days ?? null, id),
+      .prepare('UPDATE users SET name = ?, email = ?, role = ?, active = ?, reminders_enabled = ?, default_pay_rate_cents = ?, reminder_time = ?, reminder_days = ?, bills_as = ? WHERE id = ?')
+      .bind(next.name, next.email, next.role, next.active, next.reminders_enabled, next.default_pay_rate_cents ?? null, next.reminder_time ?? null, next.reminder_days ?? null, next.bills_as ?? null, id),
     auditStmt(c.env.DB, actor.id, 'update', 'user', id, before, next),
   ]);
   // A new default pay rate fills in this person's entries that have no rate yet, in months
