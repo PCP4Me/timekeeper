@@ -13,7 +13,7 @@ import { clientsForDomains, externalDomains, ownDomains, seedBillingDomains } fr
 
 export const calendarRoutes = new Hono<AppEnv>();
 
-interface GraphEvent {
+export interface GraphEvent {
   id: string;
   subject: string | null;
   start: { dateTime: string; timeZone: string };
@@ -63,19 +63,20 @@ function parseGraphUtc(value: string): Date {
   return new Date(value.replace(/(\.\d{3})\d*$/, '$1').replace(/Z?$/, 'Z'));
 }
 
-async function fetchDay(env: Env, mailbox: string, date: string, timeZone: string): Promise<GraphEvent[]> {
+/** Calendar events starting on local dates from..to (inclusive), all-day and cancelled ones left out. */
+export async function fetchEvents(env: Env, mailbox: string, from: string, to: string, timeZone: string): Promise<GraphEvent[]> {
   const token = await graphToken(env);
-  // Ask for a generous UTC window, then keep the events that start on `date` locally.
+  // Ask for a generous UTC window, then keep the events that start in range locally.
   const params = new URLSearchParams({
-    startDateTime: `${addDays(date, -1)}T12:00:00Z`,
-    endDateTime: `${addDays(date, 1)}T12:00:00Z`,
+    startDateTime: `${addDays(from, -1)}T12:00:00Z`,
+    endDateTime: `${addDays(to, 1)}T12:00:00Z`,
     $select: 'id,subject,start,end,isAllDay,isCancelled,showAs,type,seriesMasterId,organizer,attendees',
     $orderby: 'start/dateTime',
     $top: '100',
   });
   let url: string | null = `${graphBase(env)}/users/${encodeURIComponent(mailbox)}/calendarView?${params}`;
   const events: GraphEvent[] = [];
-  for (let page = 0; url && page < 5; page++) {
+  for (let page = 0; url && page < 10; page++) {
     const res: Response = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
     if (!res.ok) {
       const text = await res.text();
@@ -89,8 +90,30 @@ async function fetchDay(env: Env, mailbox: string, date: string, timeZone: strin
     events.push(...body.value);
     url = body['@odata.nextLink'] ?? null;
   }
-  return events.filter((e) => !e.isAllDay && !e.isCancelled && zonedParts(parseGraphUtc(e.start.dateTime), timeZone).date === date);
+  return events.filter((e) => {
+    if (e.isAllDay || e.isCancelled) return false;
+    const d = zonedParts(parseGraphUtc(e.start.dateTime), timeZone).date;
+    return d >= from && d <= to;
+  });
 }
+
+/**
+ * A real meeting: shown as busy (not free) and with someone other than the mailbox owner on it,
+ * so focus blocks, flights and personal reminders don't count.
+ */
+export function isMeeting(e: GraphEvent, mailbox: string): boolean {
+  if (e.showAs === 'free') return false;
+  const me = mailbox.toLowerCase();
+  const others = [e.organizer?.emailAddress?.address, ...(e.attendees ?? []).map((a) => a.emailAddress?.address)]
+    .filter((a): a is string => !!a && a.toLowerCase() !== me);
+  return others.length > 0;
+}
+
+export function eventMinutes(e: GraphEvent): number {
+  return Math.max(0, Math.round((parseGraphUtc(e.end.dateTime).getTime() - parseGraphUtc(e.start.dateTime).getTime()) / 60_000));
+}
+
+const fetchDay = (env: Env, mailbox: string, date: string, timeZone: string) => fetchEvents(env, mailbox, date, date, timeZone);
 
 class CalendarError extends Error {}
 

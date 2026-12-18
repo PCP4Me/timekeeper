@@ -92,7 +92,7 @@ export default function Settings() {
             {data.email_configured ? <><Badge tone="green">Connected</Badge> Sending from {data.mail_from}</> : <><Badge tone="amber">Not set up</Badge> Emails are logged but not sent until the Microsoft Graph secrets and MAIL_FROM are set.</>}
           </p>
           <div className="space-y-3">
-            <Checkbox label="Reminder email when someone has logged no time that day" checked={s.reminders_enabled} onChange={(v) => set({ reminders_enabled: v })} />
+            <Checkbox label="Reminder email when someone had Outlook meetings last week but logged fewer hours (no meetings, no email)" checked={s.reminders_enabled} onChange={(v) => set({ reminders_enabled: v })} />
             {s.reminders_enabled && (
               <div className="space-y-3 rounded-md border border-stone-200 p-3">
                 <div className="flex flex-wrap items-end gap-3">
@@ -103,7 +103,7 @@ export default function Settings() {
                   </div>
                 </div>
                 <Field label="Subject"><Input value={s.reminder_subject} onChange={(e) => set({ reminder_subject: e.target.value })} /></Field>
-                <Field label="Message" hint="{first_name}, {date} and {window_days} are filled in. A blank line starts a new paragraph. Each person can have their own time and days, or none, under People.">
+                <Field label="Message" hint="{first_name}, {week}, {meetings}, {meeting_hours}, {logged_hours} and {window_days} are filled in. A blank line starts a new paragraph. Each person can have their own time and days, or none, under People.">
                   <Textarea rows={5} value={s.reminder_body} onChange={(e) => set({ reminder_body: e.target.value })} />
                 </Field>
               </div>

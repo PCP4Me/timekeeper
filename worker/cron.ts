@@ -7,7 +7,9 @@ import { getSettings, type Settings } from './lib/settings';
 import { emailLayout, escapeHtml, sendOnce } from './lib/email';
 import { engagementStats, totalBudgets } from './lib/billing';
 import { dollars } from './lib/money';
-import { isWeekday, monthOf, previousMonth, zonedParts } from './lib/time';
+import { addDays, isWeekday, monthOf, previousMonth, zonedParts } from './lib/time';
+import { graphConfigured } from './lib/graph';
+import { eventMinutes, fetchEvents, isMeeting, type GraphEvent } from './routes/calendar';
 import { auditStmt } from './lib/audit';
 import { payRateSql } from './lib/rates';
 
@@ -87,19 +89,29 @@ export function textToHtml(text: string): string {
  * "No time logged today" email. Admins set the time, days and wording; each person can have
  * their own time and days, or be switched off.
  */
+/**
+ * Reminders (Marc, 2026-12-18): Monday 8 AM ET by default. Each person's Outlook calendar for
+ * the past 7 days is checked. Nobody with no meetings gets a nag (dormant 1099s), and nobody
+ * who already logged at least as many hours as their meetings took. Needs the Graph setup;
+ * without it no reminders go out.
+ */
+const shortDate = (d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
 async function dailyReminders(env: Env, settings: Settings, local: ReturnType<typeof zonedParts>): Promise<void> {
-  if (!settings.reminders_enabled) return;
+  if (!settings.reminders_enabled || !graphConfigured(env)) return;
   const isoDay = ((new Date(local.date + 'T00:00:00Z').getUTCDay() + 6) % 7) + 1;
   const nowMin = local.hour * 60 + local.minute;
+  const from = addDays(local.date, -7);
+  const to = addDays(local.date, -1);
   const { results } = await env.DB
     .prepare(
-      `SELECT u.id, u.email, u.name, u.reminder_time, u.reminder_days FROM users u
-        WHERE u.active = 1 AND u.reminders_enabled = 1
-          AND NOT EXISTS (SELECT 1 FROM time_entries te WHERE te.user_id = u.id AND te.work_date = ?)
-          AND NOT EXISTS (SELECT 1 FROM timers tm WHERE tm.user_id = u.id)`,
+      `SELECT u.id, u.email, u.name, u.reminder_time, u.reminder_days,
+              (SELECT COALESCE(SUM(te.minutes), 0) FROM time_entries te WHERE te.user_id = u.id AND te.work_date BETWEEN ? AND ?) AS logged_min
+         FROM users u
+        WHERE u.active = 1 AND u.reminders_enabled = 1 AND u.email NOT LIKE '%@minutedock-import.local'`,
     )
-    .bind(local.date)
-    .all<{ id: number; email: string; name: string; reminder_time: string | null; reminder_days: string | null }>();
+    .bind(from, to)
+    .all<{ id: number; email: string; name: string; reminder_time: string | null; reminder_days: string | null; logged_min: number }>();
   for (const u of results) {
     let days = settings.reminder_days;
     if (u.reminder_days) {
@@ -109,9 +121,30 @@ async function dailyReminders(env: Env, settings: Settings, local: ReturnType<ty
     const [rh, rm] = (u.reminder_time ?? settings.reminder_time).split(':').map(Number);
     // Send in the 3 hours after the reminder time, so a missed cron run still catches up.
     if (nowMin < rh * 60 + rm || nowMin > rh * 60 + rm + 180) continue;
-    const vars = { first_name: u.name.split(' ')[0], date: local.date, window_days: String(settings.entry_window_days) };
+    const key = `daily_reminder:${u.id}:${local.date}`;
+    const sent = await env.DB.prepare('SELECT 1 FROM notifications WHERE dedupe_key = ?').bind(key).first();
+    if (sent) continue;
+    let meetings: GraphEvent[];
+    try {
+      meetings = (await fetchEvents(env, u.email, from, to, settings.timezone)).filter((e) => isMeeting(e, u.email));
+    } catch (err) {
+      console.error('[reminders] calendar', u.email, (err as Error).message);
+      continue;
+    }
+    if (!meetings.length) continue;
+    const meetingMin = meetings.reduce((n, e) => n + eventMinutes(e), 0);
+    if (u.logged_min >= meetingMin) continue;
+    const vars = {
+      first_name: u.name.split(' ')[0],
+      date: local.date,
+      week: `${shortDate(from)} to ${shortDate(to)}`,
+      meetings: String(meetings.length),
+      meeting_hours: (Math.round(meetingMin / 6) / 10).toFixed(1),
+      logged_hours: (Math.round(u.logged_min / 6) / 10).toFixed(1),
+      window_days: String(settings.entry_window_days),
+    };
     const subject = fillTemplate(settings.reminder_subject, vars);
-    await sendOnce(env, 'daily_reminder', `daily_reminder:${u.id}:${local.date}`, [u.email], subject,
+    await sendOnce(env, 'daily_reminder', key, [u.email], subject,
       emailLayout(subject, textToHtml(fillTemplate(settings.reminder_body, vars)), env.APP_URL));
   }
 }
