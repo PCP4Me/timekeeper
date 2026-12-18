@@ -9,6 +9,7 @@ import { audit, auditStmt } from '../lib/audit';
 import { getSettings } from '../lib/settings';
 import { seedBillingDomains } from '../lib/domains';
 import { localToday } from '../lib/time';
+import { payRateSql } from '../lib/rates';
 import { DATE_RE, dollarsToCents, fail, optInt, reqDate, reqStr, toInt } from '../lib/http';
 
 export const importRoutes = new Hono<AppEnv>();
@@ -85,6 +86,7 @@ importRoutes.post('/import/minutedock', async (c) => {
   const inserts: D1PreparedStatement[] = [];
   const months = new Set<string>();
 
+  const thisMonth = localToday((await getSettings(db)).timezone).slice(0, 7);
   for (let i = 0; i < body.rows.length; i++) {
     const r = body.rows[i];
     try {
@@ -146,9 +148,11 @@ importRoutes.post('/import/minutedock', async (c) => {
           .prepare(
             `INSERT OR IGNORE INTO time_entries (user_id, work_date, engagement_id, work_type_id, task_id, minutes, notes, billable,
                                                  bill_rate_cents, pay_rate_cents, bill_minutes_override, status, source, import_key, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'billed', 'minutedock', ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'minutedock', ?, ?, ?)`,
           )
-          .bind(userId, date, engagementId, workTypeId, taskId, minutes, notes, billable ? 1 : 0, rate, minutes, key, `${date}T12:00:00.000Z`, `${date}T12:00:00.000Z`),
+          // Past months were invoiced by MinuteDock. This month (and anything later) hasn't
+          // been yet, so it stays open and editable and lands on the next invoice run.
+          .bind(userId, date, engagementId, workTypeId, taskId, minutes, notes, billable ? 1 : 0, rate, minutes, date.slice(0, 7) < thisMonth ? 'billed' : 'open', key, `${date}T12:00:00.000Z`, `${date}T12:00:00.000Z`),
       );
       months.add(date.slice(0, 7));
     } catch (e) {
@@ -161,9 +165,17 @@ importRoutes.post('/import/minutedock', async (c) => {
     const res = await db.batch(inserts);
     imported = res.reduce((n, r) => n + (r.meta.changes ?? 0), 0);
   }
+  // Imported entries carry no pay rate; fill it from the rates set in People (by work date).
+  if (imported) {
+    await db
+      .prepare(
+        `UPDATE time_entries SET pay_rate_cents = COALESCE(${payRateSql('time_entries.user_id', 'time_entries.engagement_id', 'time_entries.work_date')}, 0)
+          WHERE source = 'minutedock' AND COALESCE(pay_rate_cents, 0) = 0`,
+      )
+      .run();
+  }
   // History months are closed so nobody edits them by accident. The current month stays
   // open: during the parallel run people may still be logging it.
-  const thisMonth = localToday((await getSettings(db)).timezone).slice(0, 7);
   const pastMonths = [...months].filter((m) => m < thisMonth);
   if (pastMonths.length) {
     await db.batch(pastMonths.map((m) => db.prepare("INSERT OR IGNORE INTO periods (month, status, closed_by, closed_at) VALUES (?, 'closed', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))").bind(m, actor.id)));

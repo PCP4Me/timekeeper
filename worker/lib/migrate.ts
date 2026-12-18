@@ -17,6 +17,7 @@ import m0004 from '../../migrations/0004_minutedock_settings.sql';
 import m0005 from '../../migrations/0005_work_types.sql';
 import m0006 from '../../migrations/0006_client_domains.sql';
 import m0007 from '../../migrations/0007_rate_dates_and_roles.sql';
+import m0008 from '../../migrations/0008_open_unbilled_imports.sql';
 
 export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0001_initial.sql', sql: m0001 },
@@ -26,6 +27,7 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0005_work_types.sql', sql: m0005 },
   { name: '0006_client_domains.sql', sql: m0006 },
   { name: '0007_rate_dates_and_roles.sql', sql: m0007 },
+  { name: '0008_open_unbilled_imports.sql', sql: m0008 },
 ];
 
 const TABLE = 'd1_migrations';
