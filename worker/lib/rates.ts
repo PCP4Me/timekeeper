@@ -9,42 +9,72 @@ export interface EngagementInfo {
 }
 
 /**
- * Bill rate, most specific first: this person on this engagement, this person on this client
- * (MinuteDock's model), then engagement + work type, engagement, and the client's rate.
+ * SQL for a person's own bill rate on a date: this engagement first, then the client, and
+ * within each the latest rate that started on or before the date. Arguments are SQL
+ * expressions (columns or ?N parameters), so the same rule serves lookups and bulk re-pricing.
  */
-export async function resolveBillRate(db: D1Database, engagementId: number, workTypeId: number, userId?: number): Promise<number> {
-  const row = await db
-    .prepare(
-      `SELECT (SELECT br.rate_cents FROM bill_rates br
-                WHERE br.user_id = ? AND br.client_id = e.client_id AND (br.engagement_id = e.id OR br.engagement_id IS NULL)
-                ORDER BY br.engagement_id IS NULL ASC LIMIT 1) AS person_rate,
-              ewt.bill_rate_cents AS ewt_rate, e.bill_rate_cents AS eng_rate, c.bill_rate_cents AS client_rate
-         FROM engagements e
-         JOIN clients c ON c.id = e.client_id
-         LEFT JOIN engagement_work_types ewt ON ewt.engagement_id = e.id AND ewt.work_type_id = ?
-        WHERE e.id = ?`,
-    )
-    .bind(userId ?? -1, workTypeId, engagementId)
-    .first<{ person_rate: number | null; ewt_rate: number | null; eng_rate: number | null; client_rate: number }>();
-  if (!row) return 0;
-  return row.person_rate ?? row.ewt_rate ?? row.eng_rate ?? row.client_rate ?? 0;
+function personRateSql(table: 'pay_rates' | 'bill_rates', user: string, eng: string, date: string): string {
+  return `(SELECT r.rate_cents FROM ${table} r JOIN engagements re ON re.id = ${eng}
+            WHERE r.user_id = ${user} AND r.client_id = re.client_id AND (r.engagement_id = re.id OR r.engagement_id IS NULL)
+              AND r.effective_from <= ${date}
+            ORDER BY r.engagement_id IS NULL ASC, r.effective_from DESC LIMIT 1)`;
 }
 
-/** Pay rate: per engagement, then per client, then the person's default rate. 0 when none is set (flagged in reports). */
-export async function resolvePayRate(db: D1Database, userId: number, engagementId: number): Promise<number> {
+/** The role a person held on a date (NULL when none). */
+export function roleOnSql(user: string, date: string): string {
+  return `(SELECT ur.role_id FROM user_roles ur WHERE ur.user_id = ${user} AND ur.effective_from <= ${date}
+            ORDER BY ur.effective_from DESC LIMIT 1)`;
+}
+
+/** The rate card of the person's role on that date: this client first, then every client. */
+function roleRateSql(kind: 'pay' | 'bill', user: string, eng: string, date: string): string {
+  return `(SELECT rr.rate_cents FROM role_rates rr JOIN engagements rre ON rre.id = ${eng}
+            WHERE rr.kind = '${kind}' AND rr.role_id = ${roleOnSql(user, date)}
+              AND (rr.client_id = rre.client_id OR rr.client_id IS NULL) AND rr.effective_from <= ${date}
+            ORDER BY rr.client_id IS NULL ASC, rr.effective_from DESC LIMIT 1)`;
+}
+
+/**
+ * Bill rate, most specific first: this person on this engagement, this person on this client
+ * (MinuteDock's model), then their role's rate (this client, then every client), then
+ * engagement + work type, engagement, and the client's rate.
+ */
+export function billRateSql(user: string, eng: string, workType: string, date: string): string {
+  return `COALESCE(${personRateSql('bill_rates', user, eng, date)},
+    ${roleRateSql('bill', user, eng, date)},
+    (SELECT ewt.bill_rate_cents FROM engagement_work_types ewt WHERE ewt.engagement_id = ${eng} AND ewt.work_type_id = ${workType}),
+    (SELECT be.bill_rate_cents FROM engagements be WHERE be.id = ${eng}),
+    (SELECT bc.bill_rate_cents FROM engagements be2 JOIN clients bc ON bc.id = be2.client_id WHERE be2.id = ${eng}))`;
+}
+
+/**
+ * Pay rate: the person's own rates first (engagement, client, then their default: the latest
+ * dated change on or before the date, else the default from the start), then their role's
+ * rate. NULL when none is set.
+ */
+export function payRateSql(user: string, eng: string, date: string): string {
+  return `COALESCE(${personRateSql('pay_rates', user, eng, date)},
+    (SELECT dp.rate_cents FROM default_pay_rates dp WHERE dp.user_id = ${user} AND dp.effective_from <= ${date}
+      ORDER BY dp.effective_from DESC LIMIT 1),
+    (SELECT pu.default_pay_rate_cents FROM users pu WHERE pu.id = ${user}),
+    ${roleRateSql('pay', user, eng, date)})`;
+}
+
+export async function resolveBillRate(db: D1Database, engagementId: number, workTypeId: number, userId: number | undefined, workDate: string): Promise<number> {
   const row = await db
-    .prepare(
-      `SELECT COALESCE(
-                (SELECT pr.rate_cents FROM pay_rates pr
-                  WHERE pr.user_id = u.id AND pr.client_id = e.client_id AND (pr.engagement_id = e.id OR pr.engagement_id IS NULL)
-                  ORDER BY pr.engagement_id IS NULL ASC LIMIT 1),
-                u.default_pay_rate_cents) AS rate_cents
-         FROM engagements e, users u
-        WHERE e.id = ? AND u.id = ?`,
-    )
-    .bind(engagementId, userId)
-    .first<{ rate_cents: number | null }>();
-  return row?.rate_cents ?? 0;
+    .prepare(`SELECT ${billRateSql('?1', '?2', '?3', '?4')} AS r`)
+    .bind(userId ?? -1, engagementId, workTypeId, workDate)
+    .first<{ r: number | null }>();
+  return row?.r ?? 0;
+}
+
+/** 0 when no pay rate is set (flagged in reports). */
+export async function resolvePayRate(db: D1Database, userId: number, engagementId: number, workDate: string): Promise<number> {
+  const row = await db
+    .prepare(`SELECT ${payRateSql('?1', '?2', '?3')} AS r`)
+    .bind(userId, engagementId, workDate)
+    .first<{ r: number | null }>();
+  return row?.r ?? 0;
 }
 
 /** Billing increment for an engagement: engagement override, then client. */

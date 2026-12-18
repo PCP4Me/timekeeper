@@ -14,7 +14,7 @@ export interface Me {
   user: User;
   today: string;
   settings: { timezone: string; entry_window_days: number; mileage_rate_cents: number; long_timer_hours: number };
-  pay_rates: { rate_cents: number; client_name: string; engagement_name: string | null }[];
+  pay_rates: { rate_cents: number; effective_from: string; client_name: string; engagement_name: string | null }[];
   calendar_enabled: boolean;
 }
 

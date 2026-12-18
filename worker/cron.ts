@@ -173,7 +173,7 @@ async function totalBudgetAlerts(env: Env, settings: Settings): Promise<void> {
 
 const BACKUP_TABLES = ['users', 'clients', 'engagements', 'work_types', 'tasks', 'engagement_work_types', 'pay_rates', 'time_entries',
   'expenses', 'periods', 'unlocks', 'invoices', 'contractor_approvals', 'settings', 'audit_log', 'import_task_map',
-  'bill_rates', 'calendar_mappings', 'invoice_memos'];
+  'bill_rates', 'calendar_mappings', 'invoice_memos', 'default_pay_rates', 'roles', 'user_roles', 'role_rates'];
 
 /** Nightly JSON export of every table to R2 at about 2 AM local time. Keeps 90 days. */
 async function nightlyBackup(env: Env, local: ReturnType<typeof zonedParts>): Promise<void> {

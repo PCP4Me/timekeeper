@@ -66,7 +66,7 @@ function Shell() {
           <div className="ml-auto text-right text-sm text-brand-100">
             <div className="font-medium text-white">{me.user.name}</div>
             {!isAdmin && me.pay_rates.length > 0 && (
-              <div className="text-xs" title="Your pay rates">{me.pay_rates.map((r) => `${r.client_name}${r.engagement_name ? ` / ${r.engagement_name}` : ''} ${money(r.rate_cents)}/h`).join(' · ')}</div>
+              <div className="text-xs" title="Your pay rates">{me.pay_rates.map((r) => `${r.client_name}${r.engagement_name ? ` / ${r.engagement_name}` : ''} ${money(r.rate_cents)}/h${r.effective_from ? ` from ${r.effective_from}` : ''}`).join(' · ')}</div>
             )}
           </div>
         </div>

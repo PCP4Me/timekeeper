@@ -255,8 +255,8 @@ timeRoutes.post('/time', async (c) => {
     const dup = await c.env.DB.prepare('SELECT 1 FROM time_entries WHERE user_id = ? AND calendar_event_id = ?').bind(ownerId, calendarEventId).first();
     if (dup) fail(409, 'That meeting is already logged');
   }
-  const billRate = await resolveBillRate(c.env.DB, engagementId, workTypeId, ownerId);
-  const payRate = await resolvePayRate(c.env.DB, ownerId, engagementId);
+  const billRate = await resolveBillRate(c.env.DB, engagementId, workTypeId, ownerId, workDate);
+  const payRate = await resolvePayRate(c.env.DB, ownerId, engagementId, workDate);
   // Unless the entry says otherwise, it's billable only if its client, engagement and task are.
   const billable = body.billable !== undefined ? bool01(body.billable, 1) : await defaultBillable(c.env.DB, engagementId, taskId);
 
@@ -351,9 +351,10 @@ timeRoutes.patch('/time/:id', async (c) => {
   const comboChanged =
     next.engagement_id !== before.engagement_id || next.work_type_id !== before.work_type_id || next.task_id !== before.task_id;
   if (comboChanged) await assertValidCombo(c.env.DB, next.engagement_id, next.work_type_id, next.task_id);
-  if (comboChanged || next.user_id !== before.user_id) {
-    next.bill_rate_cents = await resolveBillRate(c.env.DB, next.engagement_id, next.work_type_id, next.user_id);
-    next.pay_rate_cents = await resolvePayRate(c.env.DB, next.user_id, next.engagement_id);
+  // Rates can change by date, so moving an entry to another date re-prices it too.
+  if (comboChanged || next.user_id !== before.user_id || next.work_date !== before.work_date) {
+    next.bill_rate_cents = await resolveBillRate(c.env.DB, next.engagement_id, next.work_type_id, next.user_id, next.work_date);
+    next.pay_rate_cents = await resolvePayRate(c.env.DB, next.user_id, next.engagement_id, next.work_date);
   }
 
   const reason = typeof body.reason === 'string' ? body.reason : null;
@@ -434,8 +435,8 @@ async function stopTimer(db: D1Database, user: AppUser, settings: Settings, note
   }
   const minutes = Math.min(elapsedMin, 1440);
   await assertCanWriteDate(db, user, user.id, workDate, settings);
-  const billRate = await resolveBillRate(db, timer.engagement_id, timer.work_type_id, user.id);
-  const payRate = await resolvePayRate(db, user.id, timer.engagement_id);
+  const billRate = await resolveBillRate(db, timer.engagement_id, timer.work_type_id, user.id, workDate);
+  const payRate = await resolvePayRate(db, user.id, timer.engagement_id, workDate);
   const sameDay = startLocal.date === endLocal.date;
   const longTimer = minutes > settings.long_timer_hours * 60 ? 1 : 0;
 

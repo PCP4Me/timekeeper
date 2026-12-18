@@ -292,12 +292,12 @@ importRoutes.post('/import/minutedock-settings', async (c) => {
     stmts.push(
       engagementId === null
         ? db.prepare(
-            `INSERT INTO bill_rates (user_id, client_id, engagement_id, rate_cents) VALUES (?, ?, NULL, ?)
-             ON CONFLICT (user_id, client_id) WHERE engagement_id IS NULL DO UPDATE SET rate_cents = excluded.rate_cents`,
+            `INSERT INTO bill_rates (user_id, client_id, engagement_id, rate_cents, effective_from) VALUES (?, ?, NULL, ?, '')
+             ON CONFLICT (user_id, client_id, effective_from) WHERE engagement_id IS NULL DO UPDATE SET rate_cents = excluded.rate_cents`,
           ).bind(userId, clientId, cents)
         : db.prepare(
-            `INSERT INTO bill_rates (user_id, client_id, engagement_id, rate_cents) VALUES (?, ?, ?, ?)
-             ON CONFLICT (user_id, client_id, engagement_id) DO UPDATE SET rate_cents = excluded.rate_cents`,
+            `INSERT INTO bill_rates (user_id, client_id, engagement_id, rate_cents, effective_from) VALUES (?, ?, ?, ?, '')
+             ON CONFLICT (user_id, client_id, engagement_id, effective_from) WHERE engagement_id IS NOT NULL DO UPDATE SET rate_cents = excluded.rate_cents`,
           ).bind(userId, clientId, engagementId, cents),
     );
     counts.rates++;
