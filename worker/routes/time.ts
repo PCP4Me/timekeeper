@@ -131,7 +131,8 @@ timeRoutes.get('/time', async (c) => {
   );
   const entries = results.map((r) => {
     const date = r.work_date as string;
-    let editable = r.status === 'open' && r.source === 'app' && !closed.has(date.slice(0, 7));
+    // Imported MinuteDock entries are editable too while unbilled in an open month (e.g. this month).
+    let editable = r.status === 'open' && !closed.has(date.slice(0, 7));
     if (editable && user.role !== 'admin') {
       editable = r.user_id === user.id && date <= today && (daysBetween(date, today) <= earliest || unlocks.has(date));
     }
@@ -305,7 +306,6 @@ timeRoutes.patch('/time/:id', async (c) => {
   const settings = await getSettings(c.env.DB);
   const before = await loadEntry(c.env.DB, id);
   if (before.status === 'billed') fail(409, 'This entry is already on an invoice and cannot change');
-  if (before.source !== 'app') fail(409, 'Imported history cannot be edited');
 
   const closed = await isMonthClosed(c.env.DB, monthOf(before.work_date));
   const billingOnlyKeys = ['billable', 'bill_minutes_override', 'notes'];
@@ -381,7 +381,6 @@ timeRoutes.delete('/time/:id', async (c) => {
   const settings = await getSettings(c.env.DB);
   const before = await loadEntry(c.env.DB, id);
   if (before.status === 'billed') fail(409, 'This entry is already on an invoice and cannot be deleted');
-  if (before.source !== 'app') fail(409, 'Imported history cannot be deleted');
   await assertCanWriteDate(c.env.DB, user, before.user_id, before.work_date, settings);
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM time_entries WHERE id = ?').bind(id),
