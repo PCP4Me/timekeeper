@@ -18,6 +18,8 @@ export interface Env {
   /** Development only: point Graph calls at a local stand-in. */
   GRAPH_API_BASE?: string;
   GRAPH_LOGIN_BASE?: string;
+  /** Development only: point MinuteDock calls at a local stand-in. */
+  MINUTEDOCK_API_BASE?: string;
   QBO_CLIENT_ID?: string;
   QBO_CLIENT_SECRET?: string;
 }

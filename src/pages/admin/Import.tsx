@@ -108,14 +108,15 @@ export default function Import() {
 
   return (
     <div className="space-y-5">
-      <Card title="1. Export from MinuteDock">
+      <MinuteDockApiImport onDone={() => setMapRefresh((n) => n + 1)} />
+      <Card title="Or: 1. Export a CSV from MinuteDock">
         <ol className="list-decimal space-y-1 pl-5 text-sm text-stone-700">
           <li>In MinuteDock open Reports, set the date range to cover all your history, and choose Download, then Time entries (CSV).</li>
           <li>Archived contacts and projects only export from the Archived view, so repeat for those.</li>
           <li>Upload each file below. Running a file twice is safe; repeated rows are skipped.</li>
         </ol>
       </Card>
-      <Card title="2. Upload and match columns">
+      <Card title="Or: 2. Upload the CSV and match columns">
         <Input type="file" accept=".csv,text/csv" onChange={(e) => onFile(e.target.files?.[0])} />
         {rows && map && (
           <div className="mt-4 space-y-4">
@@ -221,6 +222,121 @@ function HistoryPayRates() {
         </div>
       </div>
       {result && <p className="mt-2 text-sm text-stone-600">{result}</p>}
+    </Card>
+  );
+}
+
+interface MdLookups {
+  created: { users: number; clients: number; engagements: number };
+  users: { id: string; email: string; name: string }[];
+  contacts: { id: string; name: string }[];
+  projects: { id: string; name: string; contact_id: string | null }[];
+  tasks: { id: string; name: string }[];
+}
+interface MdEntry {
+  id: string; user_id: string; contact_id: string | null; project_id: string | null; task_ids: string[];
+  notes: string; minutes: number; date: string; rate: string;
+}
+
+function todayLocal(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** One-click import straight from the MinuteDock API with a personal access token. */
+function MinuteDockApiImport({ onDone }: { onDone: () => void }) {
+  const [token, setToken] = useState('');
+  const [through, setThrough] = useState(todayLocal());
+  const [status, setStatus] = useState<string[]>([]);
+  const [errors, setErrors] = useState<string[]>([]);
+  const { reloadCatalog } = useApp();
+  const { busy, run } = useAction();
+
+  const go = () =>
+    run(async () => {
+      const log: string[] = [];
+      const say = (line: string) => { log.push(line); setStatus([...log]); };
+      const problems: string[] = [];
+      setErrors([]);
+      say('Reading people, clients, projects and tasks from MinuteDock...');
+      const l = await api.post<MdLookups>('/import/minutedock-api/setup', { token });
+      say(`Found ${l.users.length} people, ${l.contacts.length} clients, ${l.projects.length} projects and ${l.tasks.length} tasks. Added ${l.created.users} people, ${l.created.clients} clients and ${l.created.engagements} engagements.`);
+      const user = new Map(l.users.map((u) => [u.id, u.email || u.name]));
+      const contact = new Map(l.contacts.map((x) => [x.id, x.name]));
+      const project = new Map(l.projects.map((p) => [p.id, p]));
+      const task = new Map(l.tasks.map((x) => [x.id, x.name]));
+
+      let offset = 0;
+      let imported = 0;
+      let already = 0;
+      for (;;) {
+        say(`Reading time entries ${(offset + 1).toLocaleString()} onward...`);
+        const page = await api.post<{ entries: MdEntry[]; received: number; done: boolean }>('/import/minutedock-api/entries', { token, offset, to: through });
+        const rows = page.entries.map((e) => {
+          const p = e.project_id ? project.get(e.project_id) : undefined;
+          const contactId = e.contact_id ?? p?.contact_id ?? null;
+          return {
+            external_id: e.id,
+            date: e.date,
+            user: user.get(e.user_id) ?? `MinuteDock user ${e.user_id}`,
+            client: (contactId && contact.get(contactId)) || '(No client in MinuteDock)',
+            project: p?.name ?? '',
+            task: e.task_ids.map((id) => task.get(id)).filter(Boolean).join(' + '),
+            minutes: e.minutes,
+            notes: e.notes,
+            rate: e.rate,
+          };
+        });
+        for (let i = 0; i < rows.length; i += 500) {
+          const res = await api.post<{ imported: number; duplicates: number; errors: { row: number; message: string }[] }>('/import/minutedock', { rows: rows.slice(i, i + 500) });
+          imported += res.imported;
+          already += res.duplicates;
+          problems.push(...res.errors.map((e) => { const r = rows[i + e.row]; return `${r.date} ${r.user} ${r.client}: ${e.message}`; }));
+        }
+        offset += page.received;
+        if (page.done || page.received === 0) break;
+      }
+      say(`Time entries: ${imported.toLocaleString()} imported, ${already.toLocaleString()} were already here${problems.length ? `, ${problems.length} skipped` : ''}.`);
+      const rates = await api.post<{ added: number }>('/import/minutedock-api/rates', {});
+      say(`Bill rates: added ${rates.added} (each person's latest rate per client). Rates you had already entered were left alone.`);
+      say('Done. Next: assign MinuteDock tasks to work types below, then check People and Clients.');
+      setErrors(problems);
+      onDone();
+      await reloadCatalog();
+    }, 'MinuteDock import finished');
+
+  return (
+    <Card title="Import everything from MinuteDock (recommended)">
+      <div className="space-y-3 text-sm text-stone-700">
+        <p>
+          Brings across people, clients, projects (as engagements), tasks, every time entry, and each person's bill rate per client.
+          Running it again later only adds entries that are new. Pay rates aren't in MinuteDock, so set those on People.
+        </p>
+        <ol className="list-decimal space-y-1 pl-5">
+          <li>In MinuteDock, open your profile, then Manage Access Tokens, and click Create Token.</li>
+          <li>Paste the token here. Timekeeper uses it for this import only and doesn't save it.</li>
+        </ol>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="MinuteDock access token">
+            <Input type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value.trim())} />
+          </Field>
+          <Field label="Import entries through">
+            <Input type="date" value={through} onChange={(e) => setThrough(e.target.value)} />
+          </Field>
+        </div>
+        <Button variant="primary" disabled={!token || !through} busy={busy} onClick={go}>Import from MinuteDock</Button>
+        {busy && <Spinner />}
+        {status.length > 0 && (
+          <ul className="space-y-1 rounded border border-stone-200 bg-stone-50 p-3">
+            {status.map((line, i) => <li key={i}>{line}</li>)}
+          </ul>
+        )}
+        {errors.length > 0 && (
+          <ul className="max-h-40 overflow-auto rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+            {errors.slice(0, 200).map((e, i) => <li key={i}>{e}</li>)}
+          </ul>
+        )}
+      </div>
     </Card>
   );
 }

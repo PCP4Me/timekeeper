@@ -187,7 +187,16 @@ npx wrangler secret put QBO_CLIENT_SECRET
 
 ### 9. Import MinuteDock history
 
-In MinuteDock, download Reports > Time entries (CSV) for the full date range, then again from the Archived view. In the app open Admin > Import, upload each file, check the column matches, and import. Then assign each MinuteDock task to a work type on the same screen. Imported entries arrive billed, in closed months, with no pay rate; add past pay rates in step 4 of that screen if you want historical margin.
+Easiest: in MinuteDock open your profile, then Manage Access Tokens, and create a token. In the app open Admin > Import, paste it, pick the last date to import, and click Import from MinuteDock. It brings across:
+
+- People (new ones arrive inactive; existing people are matched by email)
+- Contacts as clients and projects as engagements, keeping MinuteDock's archived status
+- Every time entry, as billed. Months before the current one are closed.
+- Each person's latest bill rate per client, or per engagement where their rates differ. Rates already entered are left alone.
+
+The token is used for that run only and never saved. Running it again adds only new entries, so it's safe to repeat at the end of the parallel run. Pay rates and fixed monthly fees aren't in MinuteDock: set those on People and Clients. Then assign each MinuteDock task to a work type on the same screen.
+
+The CSV upload on that screen still works if you'd rather export files: Reports > Time entries (CSV), once from the normal view and once from the Archived view.
 
 ## Local development
 

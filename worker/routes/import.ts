@@ -6,6 +6,8 @@ import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { requireAdmin } from '../auth';
 import { audit, auditStmt } from '../lib/audit';
+import { getSettings } from '../lib/settings';
+import { localToday } from '../lib/time';
 import { DATE_RE, dollarsToCents, fail, optInt, reqDate, reqStr, toInt } from '../lib/http';
 
 export const importRoutes = new Hono<AppEnv>();
@@ -156,9 +158,12 @@ importRoutes.post('/import/minutedock', async (c) => {
     const res = await db.batch(inserts);
     imported = res.reduce((n, r) => n + (r.meta.changes ?? 0), 0);
   }
-  // History months are closed so nobody edits them by accident.
-  if (months.size) {
-    await db.batch([...months].map((m) => db.prepare("INSERT OR IGNORE INTO periods (month, status, closed_by, closed_at) VALUES (?, 'closed', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))").bind(m, actor.id)));
+  // History months are closed so nobody edits them by accident. The current month stays
+  // open: during the parallel run people may still be logging it.
+  const thisMonth = localToday((await getSettings(db)).timezone).slice(0, 7);
+  const pastMonths = [...months].filter((m) => m < thisMonth);
+  if (pastMonths.length) {
+    await db.batch(pastMonths.map((m) => db.prepare("INSERT OR IGNORE INTO periods (month, status, closed_by, closed_at) VALUES (?, 'closed', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))").bind(m, actor.id)));
   }
   await audit(db, actor.id, 'import', 'minutedock', null, null, { received: body.rows.length, imported, duplicates: inserts.length - imported, errors: errors.length, created });
   return c.json({ received: body.rows.length, imported, duplicates: inserts.length - imported, errors, created });

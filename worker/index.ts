@@ -15,6 +15,7 @@ import { expenseRoutes } from './routes/expenses';
 import { reportRoutes } from './routes/reports';
 import { monthEndRoutes } from './routes/monthend';
 import { importRoutes } from './routes/import';
+import { minuteDockApiRoutes } from './routes/minutedockApi';
 import { calendarRoutes } from './routes/calendar';
 import { runScheduled } from './cron';
 import { ensureMigrated } from './lib/migrate';
@@ -48,6 +49,7 @@ app.route('/', expenseRoutes);
 app.route('/', reportRoutes);
 app.route('/', monthEndRoutes);
 app.route('/', importRoutes);
+app.route('/', minuteDockApiRoutes);
 app.route('/', calendarRoutes);
 
 /** Admins can run the scheduled jobs on demand (useful right after setup). */
