@@ -11,6 +11,7 @@ import { engagementStats } from '../lib/billing';
 import { emailConfigured } from '../lib/email';
 import { getConnection, qboConfigured } from '../lib/qbo';
 import { billRateSql, payRateSql } from '../lib/rates';
+import { collapseRates } from '../lib/rateHistory';
 
 export const adminRoutes = new Hono<AppEnv>();
 
@@ -196,7 +197,8 @@ function rateRoutes(path: string, table: 'pay_rates' | 'bill_rates', kind: 'pay'
       ]);
       const since = [from, existing.effective_from].sort()[0];
       const repriced = reprice ? await repriceFrom(c.env.DB, kind, existing.user_id, since, [existing.client_id]) : 0;
-      return c.json({ ok: true, clients: 1, repriced });
+      await collapseRates(c.env.DB);
+    return c.json({ ok: true, clients: 1, repriced });
     }
 
     const userId = toInt(b.user_id, 'person');
@@ -227,6 +229,7 @@ function rateRoutes(path: string, table: 'pay_rates' | 'bill_rates', kind: 'pay'
       repriced = await repriceFrom(c.env.DB, kind, userId, from, clientIds);
       await audit(c.env.DB, actor.id, 'reprice', 'time_entry', null, null, { kind, user_id: userId, client_ids: clientIds, engagement_id: engagementId, rate_cents: rate, from, rows: repriced });
     }
+    await collapseRates(c.env.DB);
     return c.json({ ok: true, clients: clientIds.length, repriced });
   });
 
@@ -285,6 +288,7 @@ adminRoutes.put('/default-pay-rates', requireAdmin, async (c) => {
     await audit(c.env.DB, actor.id, 'create', 'default_pay_rate', row.id, null, row);
   }
   const repriced = b.apply_to_entries === true ? await repriceFrom(c.env.DB, 'pay', userId, oldFrom, null) : 0;
+  await collapseRates(c.env.DB);
   return c.json({ ok: true, repriced });
 });
 
@@ -380,6 +384,7 @@ adminRoutes.put('/role-rates', requireAdmin, async (c) => {
       const since = [from, existing.effective_from].sort()[0];
       for (const u of await roleHolders(c.env.DB, existing.role_id)) repriced += await repriceFrom(c.env.DB, existing.kind as 'pay' | 'bill', u, since, existing.client_id ? [existing.client_id] : null);
     }
+    await collapseRates(c.env.DB);
     return c.json({ ok: true, repriced });
   }
 
@@ -411,6 +416,7 @@ adminRoutes.put('/role-rates', requireAdmin, async (c) => {
     const ids = clientIds[0] === null ? null : (clientIds as number[]);
     for (const u of await roleHolders(c.env.DB, roleId)) repriced += await repriceFrom(c.env.DB, kind, u, from, ids);
   }
+  await collapseRates(c.env.DB);
   return c.json({ ok: true, repriced });
 });
 

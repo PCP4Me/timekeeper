@@ -20,6 +20,7 @@ import m0007 from '../../migrations/0007_rate_dates_and_roles.sql';
 import m0008 from '../../migrations/0008_open_unbilled_imports.sql';
 import m0009 from '../../migrations/0009_fill_missing_pay.sql';
 import m0010 from '../../migrations/0010_tidy_imported_tasks.sql';
+import m0011 from '../../migrations/0011_collapse_duplicate_rates.sql';
 
 export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0001_initial.sql', sql: m0001 },
@@ -32,6 +33,7 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0008_open_unbilled_imports.sql', sql: m0008 },
   { name: '0009_fill_missing_pay.sql', sql: m0009 },
   { name: '0010_tidy_imported_tasks.sql', sql: m0010 },
+  { name: '0011_collapse_duplicate_rates.sql', sql: m0011 },
 ];
 
 const TABLE = 'd1_migrations';

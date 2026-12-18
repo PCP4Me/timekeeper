@@ -67,11 +67,7 @@ export default function People() {
               const myRoles = roles.assignments.filter((a) => a.user_id === u.id);
               const role = currentOf(myRoles, today);
               const nextRole = myRoles.find((a) => a.effective_from > today);
-              const list = (rows: PayRate[], kind: RateKind) => rows.map((r) => (
-                <div key={r.id} className={r.effective_from > today ? 'text-stone-500' : ''}>
-                  <button className="text-left hover:underline" onClick={() => setRateFor({ mode: 'clients', user: u, kind, rate: r })}>{r.client_name}{r.engagement_name ? ` / ${r.engagement_name}` : ''}: <span className="tabular font-medium">{money(r.rate_cents)}/h</span>{fromLabel(r.effective_from)}</button>
-                </div>
-              ));
+              const list = (rows: PayRate[], kind: RateKind) => <RateList rows={rows} today={today} onPick={(r) => setRateFor({ mode: 'clients', user: u, kind, rate: r })} />;
               const days = u.reminder_days ? (JSON.parse(u.reminder_days) as number[]).map((d) => WEEKDAYS.find(([n]) => n === d)?.[1]).join(' ') : null;
               return (
                 <tr key={u.id} className="align-top">
@@ -173,6 +169,74 @@ export default function People() {
       {roleRateFor && <RoleRateModal {...roleRateFor} catalog={cat} onClose={() => setRoleRateFor(null)} onDone={() => { setRoleRateFor(null); reload(); }} />}
       {unlockFor && <UnlockModal user={unlockFor} today={today} onClose={() => setUnlockFor(null)} onDone={() => { setUnlockFor(null); reload(); }} />}
     </div>
+  );
+}
+
+/** The day before a date, for "was $X until ..." lines. */
+function dayBefore(d: string): string {
+  const t = new Date(d + 'T12:00:00Z');
+  t.setUTCDate(t.getUTCDate() - 1);
+  return t.toISOString().slice(0, 10);
+}
+
+/**
+ * One line per client (and engagement): the rate in effect today, the rate it replaced as
+ * "was $X until ...", and any scheduled change. When many clients share the same rate they
+ * fold into one line that can be opened.
+ */
+function RateList({ rows, today, onPick }: { rows: PayRate[]; today: string; onPick: (r: PayRate) => void }) {
+  const [openRate, setOpenRate] = useState<number | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const groups = new Map<string, PayRate[]>();
+  for (const r of rows) {
+    const k = `${r.client_id}|${r.engagement_id ?? ''}`;
+    groups.set(k, [...(groups.get(k) ?? []), r]);
+  }
+  const lines = [...groups.values()].map((g) => {
+    const sorted = [...g].sort((a, b) => a.effective_from.localeCompare(b.effective_from));
+    const past = sorted.filter((r) => r.effective_from <= today);
+    const current = past[past.length - 1] ?? sorted[0];
+    const prev = past.length > 1 ? past[past.length - 2] : undefined;
+    const next = sorted.find((r) => r.effective_from > today && r !== current);
+    return { current, prev, next, history: sorted.filter((r) => r !== current) };
+  });
+  // Fold clients that share the same current rate and have no changes to show.
+  const plain = lines.filter((l) => !l.prev && !l.next && !l.current.engagement_id);
+  const byRate = new Map<number, typeof lines>();
+  for (const l of plain) byRate.set(l.current.rate_cents, [...(byRate.get(l.current.rate_cents) ?? []), l]);
+  const folded = new Set([...byRate.values()].filter((ls) => ls.length > 3).flat());
+  const label = (r: PayRate) => `${r.client_name}${r.engagement_name ? ` / ${r.engagement_name}` : ''}`;
+  const hasHistory = lines.some((l) => l.history.some((h) => h !== l.prev && h !== l.next));
+  return (
+    <>
+      {[...byRate.entries()].filter(([, ls]) => ls.length > 3).map(([cents, ls]) => (
+        <div key={`fold-${cents}`}>
+          <button className="text-left hover:underline" onClick={() => setOpenRate(openRate === cents ? null : cents)}>
+            <span className="tabular font-medium">{money(cents)}/h</span> at {ls.length} clients {openRate === cents ? '▾' : '▸'}
+          </button>
+          {openRate === cents && (
+            <div className="ml-3 border-l border-stone-200 pl-2">
+              {ls.map((l) => <div key={l.current.id}><button className="text-left text-stone-600 hover:underline" onClick={() => onPick(l.current)}>{label(l.current)}</button></div>)}
+            </div>
+          )}
+        </div>
+      ))}
+      {lines.filter((l) => !folded.has(l)).map((l) => (
+        <div key={l.current.id}>
+          <button className="text-left hover:underline" onClick={() => onPick(l.current)}>
+            {label(l.current)}: <span className="tabular font-medium">{money(l.current.rate_cents)}/h</span>{l.current.effective_from > today ? fromLabel(l.current.effective_from) : ''}
+          </button>
+          {l.prev && <span className="text-xs text-stone-500"> (was {money(l.prev.rate_cents)} until{fromLabel(dayBefore(l.current.effective_from)).replace(' from', '')})</span>}
+          {l.next && <button className="block pl-3 text-left text-xs text-stone-500 hover:underline" onClick={() => onPick(l.next!)}>then {money(l.next.rate_cents)}/h{fromLabel(l.next.effective_from)}</button>}
+          {showHistory && l.history.filter((h) => h !== l.prev && h !== l.next).map((h) => (
+            <button key={h.id} className="block pl-3 text-left text-xs text-stone-500 hover:underline" onClick={() => onPick(h)}>earlier {money(h.rate_cents)}/h{h.effective_from ? fromLabel(h.effective_from) : ' from the start'}</button>
+          ))}
+        </div>
+      ))}
+      {hasHistory && (
+        <button className="block text-xs text-stone-500 hover:underline" onClick={() => setShowHistory(!showHistory)}>{showHistory ? 'Hide rate history' : 'Show rate history'}</button>
+      )}
+    </>
   );
 }
 
