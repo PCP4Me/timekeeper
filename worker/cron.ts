@@ -9,11 +9,28 @@ import { engagementStats, totalBudgets } from './lib/billing';
 import { dollars } from './lib/money';
 import { isWeekday, monthOf, previousMonth, zonedParts } from './lib/time';
 import { auditStmt } from './lib/audit';
+import { payRateSql } from './lib/rates';
+
+/**
+ * Unbilled entries in open months that still have no pay rate (e.g. imported before the rate
+ * was set) pick it up from People. Keeps payable and "My pay" from sitting at $0.
+ */
+async function fillMissingPay(env: Env): Promise<void> {
+  await env.DB
+    .prepare(
+      `UPDATE time_entries SET pay_rate_cents = ${payRateSql('time_entries.user_id', 'time_entries.engagement_id', 'time_entries.work_date')}
+        WHERE COALESCE(pay_rate_cents, 0) = 0 AND status = 'open'
+          AND substr(work_date, 1, 7) NOT IN (SELECT month FROM periods WHERE status = 'closed')
+          AND ${payRateSql('time_entries.user_id', 'time_entries.engagement_id', 'time_entries.work_date')} > 0`,
+    )
+    .run();
+}
 
 export async function runScheduled(env: Env, at = new Date()): Promise<void> {
   const settings = await getSettings(env.DB);
   const local = zonedParts(at, settings.timezone);
   const jobs: [string, () => Promise<void>][] = [
+    ['fill-missing-pay', () => fillMissingPay(env)],
     ['month-close', () => closePreviousMonth(env, settings, local.date)],
     ['daily-reminders', () => dailyReminders(env, settings, local)],
     ['long-timers', () => longTimers(env, settings)],
