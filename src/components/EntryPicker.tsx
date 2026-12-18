@@ -16,7 +16,34 @@ export interface Pick {
 
 export const emptyPick: Pick = { client_id: null, engagement_id: null, work_type_id: null, task_id: null };
 
-export function EntryPicker({ value, onChange, disabled, compact }: { value: Pick; onChange: (p: Pick) => void; disabled?: boolean; compact?: boolean }) {
+type CatalogLike = ReturnType<typeof useApp>['catalog'];
+
+/**
+ * Fill the obvious blanks (Marc, 2026-12-18): a client with exactly one active engagement gets
+ * it; the work type starts as Client Delivery; an Outlook meeting starts as the Meeting(s) task.
+ * Anything already chosen (or remembered for that meeting) is left alone.
+ */
+export function withDefaults(p: Pick, catalog: CatalogLike, meeting = false): Pick {
+  const next = { ...p };
+  if (next.client_id && !next.engagement_id) {
+    const engs = catalog.engagements.filter((e) => e.active && e.client_id === next.client_id);
+    if (engs.length === 1) next.engagement_id = engs[0].id;
+  }
+  if (!next.engagement_id) return next;
+  const listed = catalog.engagement_work_types.filter((x) => x.engagement_id === next.engagement_id).map((x) => x.work_type_id);
+  const allowed = (id: number) => !listed.length || listed.includes(id);
+  if (!next.work_type_id) {
+    const cd = catalog.work_types.find((w) => w.active && w.name.toLowerCase() === 'client delivery' && allowed(w.id));
+    if (cd) next.work_type_id = cd.id;
+  }
+  if (meeting && next.work_type_id && !next.task_id) {
+    const m = catalog.tasks.find((t) => t.active && t.work_type_id === next.work_type_id && t.name.toLowerCase().startsWith('meeting'));
+    if (m) next.task_id = m.id;
+  }
+  return next;
+}
+
+export function EntryPicker({ value, onChange, disabled, compact, meeting }: { value: Pick; onChange: (p: Pick) => void; disabled?: boolean; compact?: boolean; meeting?: boolean }) {
   const { catalog } = useApp();
 
   const clients = useMemo(() => catalog.clients.filter((c) => c.active).map((c) => ({ value: c.id, label: c.name })), [catalog]);
@@ -59,8 +86,7 @@ export function EntryPicker({ value, onChange, disabled, compact }: { value: Pic
           disabled={disabled}
           placeholder="Choose client"
           onChange={(id) => {
-            const engs = catalog.engagements.filter((e) => e.active && e.client_id === id);
-            set({ client_id: id, engagement_id: engs.length === 1 ? engs[0].id : null, work_type_id: null, task_id: null });
+            onChange(withDefaults({ client_id: id, engagement_id: null, work_type_id: null, task_id: null }, catalog, meeting));
           }}
         />
       </Field>
@@ -70,7 +96,7 @@ export function EntryPicker({ value, onChange, disabled, compact }: { value: Pic
           value={value.engagement_id}
           disabled={disabled || !value.client_id}
           placeholder={value.client_id ? 'Choose engagement' : 'Pick a client first'}
-          onChange={(id) => set({ engagement_id: id, work_type_id: null, task_id: null })}
+          onChange={(id) => onChange(withDefaults({ ...value, engagement_id: id, work_type_id: null, task_id: null }, catalog, meeting))}
         />
       </Field>
       <Field label="Work type">
@@ -79,7 +105,7 @@ export function EntryPicker({ value, onChange, disabled, compact }: { value: Pic
           value={value.work_type_id}
           disabled={disabled || !value.engagement_id}
           placeholder={value.engagement_id ? 'Choose work type' : 'Pick an engagement'}
-          onChange={(id) => set({ work_type_id: id, task_id: null })}
+          onChange={(id) => onChange(withDefaults({ ...value, work_type_id: id, task_id: null }, catalog, meeting))}
         />
       </Field>
       <Field label="Task">

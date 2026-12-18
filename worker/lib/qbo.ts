@@ -175,3 +175,36 @@ export async function createInvoice(
   });
   return res.Invoice;
 }
+
+/**
+ * Attach a file (e.g. an expense receipt from R2) to a QuickBooks transaction. Uses the
+ * multipart /upload endpoint, which creates an Attachable linked to the entity.
+ */
+export async function attachFile(
+  env: Env,
+  entity: { type: 'Invoice' | 'Bill' | 'Purchase'; id: string },
+  fileName: string,
+  contentType: string,
+  bytes: ArrayBuffer,
+  includeOnSend = true,
+): Promise<string> {
+  const { token, realm } = await accessToken(env);
+  const form = new FormData();
+  form.append('file_metadata_0', new Blob([JSON.stringify({
+    AttachableRef: [{ EntityRef: { type: entity.type, value: entity.id }, IncludeOnSend: includeOnSend }],
+    FileName: fileName,
+    ContentType: contentType,
+  })], { type: 'application/json' }), 'metadata.json');
+  form.append('file_content_0', new Blob([bytes], { type: contentType }), fileName);
+  const res = await fetch(`${apiBase(env)}/v3/company/${realm}/upload?minorversion=${MINOR_VERSION}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+    body: form,
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`QuickBooks attachment error (${res.status}): ${text.slice(0, 300)}`);
+  const out = JSON.parse(text) as { AttachableResponse?: { Attachable?: { Id: string }; Fault?: { Error?: { Message: string }[] } }[] };
+  const first = out.AttachableResponse?.[0];
+  if (first?.Fault) throw new Error(`QuickBooks attachment error: ${first.Fault.Error?.map((e) => e.Message).join('; ')}`);
+  return first?.Attachable?.Id ?? '';
+}

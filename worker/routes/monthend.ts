@@ -6,7 +6,7 @@ import { getSettings, type Settings } from '../lib/settings';
 import { audit, auditStmt } from '../lib/audit';
 import { fail, optStr, reqMonth, toInt } from '../lib/http';
 import { buildInvoices, engagementStats, type InvoiceModel } from '../lib/billing';
-import { authorizeUrl, createInvoice, exchangeCode, getConnection, qboConfigured, qboQuery, type QboInvoiceLine } from '../lib/qbo';
+import { attachFile, authorizeUrl, createInvoice, exchangeCode, getConnection, qboConfigured, qboQuery, type QboInvoiceLine } from '../lib/qbo';
 import { contractorSummary } from './reports';
 import { localToday, monthRange } from '../lib/time';
 import { qboQty } from '../lib/money';
@@ -237,7 +237,29 @@ async function pushOne(env: Env, inv: InvoiceModel, settings: Settings, userId: 
     }
     stmts.push(auditStmt(env.DB, userId, 'push_invoice', 'invoice', row!.id, null, { key: inv.key, qbo_invoice_id: created.Id, doc: created.DocNumber, total_cents: inv.total_cents }));
     await env.DB.batch(stmts);
-    return { key: inv.key, status: 'pushed', qbo_invoice_id: created.Id, doc_number: created.DocNumber ?? null, total: created.TotalAmt };
+    // Receipts for the expenses on this invoice go along as QuickBooks attachments. A failed
+    // attachment doesn't undo the invoice; it's reported so someone can add it by hand.
+    let attachNote = '';
+    if (expenseIds.length) {
+      const { results: receipts } = await env.DB
+        .prepare(`SELECT id, receipt_key, receipt_name, expense_date FROM expenses WHERE invoice_id = ? AND receipt_key IS NOT NULL`)
+        .bind(row!.id)
+        .all<{ id: number; receipt_key: string; receipt_name: string | null; expense_date: string }>();
+      let failed = 0;
+      for (const r of receipts) {
+        try {
+          const obj = await env.FILES.get(r.receipt_key);
+          if (!obj) { failed++; continue; }
+          await attachFile(env, { type: 'Invoice', id: created.Id }, r.receipt_name || `receipt-${r.expense_date}`,
+            obj.httpMetadata?.contentType ?? 'application/octet-stream', await obj.arrayBuffer());
+        } catch (err) {
+          failed++;
+          console.log(`[qbo attach] expense ${r.id}: ${(err as Error).message}`);
+        }
+      }
+      if (receipts.length) attachNote = failed ? `${receipts.length - failed} of ${receipts.length} receipts attached` : `${receipts.length} receipt${receipts.length === 1 ? '' : 's'} attached`;
+    }
+    return { key: inv.key, status: 'pushed', qbo_invoice_id: created.Id, doc_number: created.DocNumber ?? null, total: created.TotalAmt, ...(attachNote ? { message: attachNote } : {}) };
   } catch (e) {
     return { key: inv.key, status: 'error', message: (e as Error).message };
   }

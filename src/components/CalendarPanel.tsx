@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { api, qs } from '../api';
 import { useApp } from '../state';
 import type { CalendarEvent } from '../types';
-import { EntryPicker, emptyPick, pickComplete, type Pick } from './EntryPicker';
+import { EntryPicker, emptyPick, pickComplete, withDefaults, type Pick } from './EntryPicker';
 import { Badge, Button, Card, Checkbox, Empty, ErrorNote, Field, Input, Modal, Spinner, Textarea, cx, useAction, useLoad } from './ui';
 import { addDays, hm, niceDate } from '../format';
 
@@ -107,9 +107,11 @@ export function CalendarPanel({ refresh, onLogged }: { refresh: number; onLogged
 function LogMeetingModal({ event, onClose, onSaved }: { event: CalendarEvent; onClose: () => void; onSaved: () => void }) {
   const s = event.suggestion;
   const h = event.client_hint;
+  const { catalog } = useApp();
+  // A remembered pick for this meeting wins; otherwise defaults fill in around the client hint.
   const [pick, setPick] = useState<Pick>(
     s ? { client_id: s.client_id, engagement_id: s.engagement_id, work_type_id: s.work_type_id, task_id: s.task_id }
-      : h ? { ...emptyPick, client_id: h.client_id, engagement_id: h.engagement_id }
+      : h ? withDefaults({ ...emptyPick, client_id: h.client_id, engagement_id: h.engagement_id }, catalog, true)
       : emptyPick,
   );
   const [start, setStart] = useState(event.start_time);
@@ -135,7 +137,7 @@ function LogMeetingModal({ event, onClose, onSaved }: { event: CalendarEvent; on
           {niceDate(event.date)}{event.organizer ? ` · organized by ${event.organizer}` : ''}
           {!s && h && ` · client suggested from ${h.domain}`}
         </p>
-        <EntryPicker value={pick} onChange={setPick} />
+        <EntryPicker value={pick} onChange={setPick} meeting />
         <div className="flex flex-wrap items-end gap-3">
           <Field label="Start"><Input type="time" value={start} onChange={(e) => setStart(e.target.value)} /></Field>
           <Field label="End"><Input type="time" value={end} onChange={(e) => setEnd(e.target.value)} /></Field>
