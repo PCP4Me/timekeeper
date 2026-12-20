@@ -267,7 +267,8 @@ timeRoutes.post('/time', async (c) => {
   const billRate = await resolveBillRate(c.env.DB, engagementId, workTypeId, ownerId, workDate);
   const payRate = await resolvePayRate(c.env.DB, ownerId, engagementId, workDate);
   // Unless the entry says otherwise, it's billable only if its client, engagement and task are.
-  const billable = body.billable !== undefined ? bool01(body.billable, 1) : await defaultBillable(c.env.DB, engagementId, taskId);
+  // Only admins decide billing; a contractor's entry always follows the defaults.
+  const billable = user.role === 'admin' && body.billable !== undefined ? bool01(body.billable, 1) : await defaultBillable(c.env.DB, engagementId, taskId);
 
   const row = await c.env.DB
     .prepare(
@@ -349,8 +350,6 @@ timeRoutes.patch('/time/:id', async (c) => {
       next.bill_minutes_override = o;
     }
     if (body.user_id !== undefined) next.user_id = toInt(body.user_id, 'user');
-  } else if (body.billable !== undefined) {
-    next.billable = bool01(body.billable, 1);
   }
 
   if (next.work_date !== before.work_date || next.user_id !== before.user_id) {
@@ -359,6 +358,10 @@ timeRoutes.patch('/time/:id', async (c) => {
   const comboChanged =
     next.engagement_id !== before.engagement_id || next.work_type_id !== before.work_type_id || next.task_id !== before.task_id;
   if (comboChanged) await assertValidCombo(c.env.DB, next.engagement_id, next.work_type_id, next.task_id);
+  // A new client, engagement or task brings its own billable default, unless an admin set it here.
+  if (comboChanged && !(user.role === 'admin' && body.billable !== undefined)) {
+    next.billable = await defaultBillable(c.env.DB, next.engagement_id, next.task_id);
+  }
   // Rates can change by date, so moving an entry to another date re-prices it too.
   if (comboChanged || next.user_id !== before.user_id || next.work_date !== before.work_date) {
     next.bill_rate_cents = await resolveBillRate(c.env.DB, next.engagement_id, next.work_type_id, next.user_id, next.work_date);

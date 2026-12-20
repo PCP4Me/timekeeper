@@ -307,7 +307,7 @@ export function EditEntryModal({ entry, onClose, onSaved }: { entry: Entry; onCl
 
   const save = () =>
     run(async () => {
-      const body: Record<string, unknown> = { ...pick, work_date: date, notes, billable };
+      const body: Record<string, unknown> = { ...pick, work_date: date, notes, ...(isAdmin ? { billable } : {}) };
       if (start || end) Object.assign(body, { start_time: start, end_time: end });
       else body.hours = duration;
       await api.patch(`/time/${entry.id}`, body);
@@ -324,7 +324,7 @@ export function EditEntryModal({ entry, onClose, onSaved }: { entry: Entry; onCl
           <Field label="End"><Input type="time" value={end} onChange={(e) => { setEnd(e.target.value); setDuration(''); }} /></Field>
           <span className="pb-2 text-sm text-stone-500">or</span>
           <Field label="Hours"><Input className="w-28" value={duration} onChange={(e) => { setDuration(e.target.value); setStart(''); setEnd(''); }} /></Field>
-          <div className="pb-2"><Checkbox label="Billable" checked={billable} onChange={setBillable} /></div>
+          {isAdmin && <div className="pb-2"><Checkbox label="Billable" checked={billable} onChange={setBillable} /></div>}
         </div>
         <Field label="Notes"><Textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
         <div className="flex justify-end gap-2">
