@@ -18,6 +18,13 @@ importRoutes.use('/import/*', requireAdmin);
 
 const UNMAPPED = 'Unmapped (MinuteDock)';
 
+/**
+ * The last month MinuteDock invoiced. Anything after it is billed from Timekeeper, so it must
+ * stay open however late the import runs (Marc, 2026-12-20: MinuteDock retires 12/31/2026 and
+ * December is the first month closed in Timekeeper).
+ */
+export const MD_LAST_INVOICED_MONTH = '2026-11';
+
 interface ImportRow {
   external_id?: string;
   date: string;
@@ -87,7 +94,7 @@ importRoutes.post('/import/minutedock', async (c) => {
   const inserts: D1PreparedStatement[] = [];
   const months = new Set<string>();
 
-  const thisMonth = localToday((await getSettings(db)).timezone).slice(0, 7);
+  const lastInvoiced = MD_LAST_INVOICED_MONTH;
   for (let i = 0; i < body.rows.length; i++) {
     const r = body.rows[i];
     try {
@@ -147,13 +154,24 @@ importRoutes.post('/import/minutedock', async (c) => {
       inserts.push(
         db
           .prepare(
-            `INSERT OR IGNORE INTO time_entries (user_id, work_date, engagement_id, work_type_id, task_id, minutes, notes, billable,
-                                                 bill_rate_cents, pay_rate_cents, bill_minutes_override, status, source, import_key, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'minutedock', ?, ?, ?)`,
+            `INSERT INTO time_entries (user_id, work_date, engagement_id, work_type_id, task_id, minutes, notes, billable,
+                                       bill_rate_cents, pay_rate_cents, bill_minutes_override, status, source, import_key, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'minutedock', ?, ?, ?)
+             -- Re-imports pick up edits made in MinuteDock, but only on entries nobody has billed yet.
+             ON CONFLICT (import_key) DO UPDATE SET
+               user_id = excluded.user_id, work_date = excluded.work_date, engagement_id = excluded.engagement_id,
+               work_type_id = excluded.work_type_id, task_id = excluded.task_id,
+               minutes = excluded.minutes, notes = excluded.notes, bill_rate_cents = excluded.bill_rate_cents,
+               bill_minutes_override = excluded.bill_minutes_override, pay_rate_cents = 0,
+               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE time_entries.status = 'open' AND time_entries.invoice_id IS NULL
+               AND (time_entries.user_id <> excluded.user_id OR time_entries.work_date <> excluded.work_date
+                    OR time_entries.engagement_id <> excluded.engagement_id OR time_entries.minutes <> excluded.minutes
+                    OR COALESCE(time_entries.bill_minutes_override, -1) <> COALESCE(excluded.bill_minutes_override, -1)
+                    OR time_entries.notes <> excluded.notes OR COALESCE(time_entries.bill_rate_cents, -1) <> COALESCE(excluded.bill_rate_cents, -1))`,
           )
-          // Past months were invoiced by MinuteDock. This month (and anything later) hasn't
-          // been yet, so it stays open and editable and lands on the next invoice run.
-          .bind(userId, date, engagementId, workTypeId, taskId, minutes, notes, billable ? 1 : 0, rate, minutes, date.slice(0, 7) < thisMonth ? 'billed' : 'open', key, `${date}T12:00:00.000Z`, `${date}T12:00:00.000Z`),
+          // Months MinuteDock invoiced arrive billed. Later ones stay open for Timekeeper's invoice run.
+          .bind(userId, date, engagementId, workTypeId, taskId, minutes, notes, billable ? 1 : 0, rate, minutes, date.slice(0, 7) <= lastInvoiced ? 'billed' : 'open', key, `${date}T12:00:00.000Z`, `${date}T12:00:00.000Z`),
       );
       months.add(date.slice(0, 7));
     } catch (e) {
@@ -176,14 +194,46 @@ importRoutes.post('/import/minutedock', async (c) => {
       )
       .run();
   }
-  // History months are closed so nobody edits them by accident. The current month stays
-  // open: during the parallel run people may still be logging it.
-  const pastMonths = [...months].filter((m) => m < thisMonth);
+  // Months MinuteDock invoiced are closed so nobody edits them by accident. Later months stay
+  // open: they're closed at month end in Timekeeper.
+  const pastMonths = [...months].filter((m) => m <= lastInvoiced);
   if (pastMonths.length) {
     await db.batch(pastMonths.map((m) => db.prepare("INSERT OR IGNORE INTO periods (month, status, closed_by, closed_at) VALUES (?, 'closed', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))").bind(m, actor.id)));
   }
   await audit(db, actor.id, 'import', 'minutedock', null, null, { received: body.rows.length, imported, duplicates: inserts.length - imported, errors: errors.length, created });
   return c.json({ received: body.rows.length, imported, duplicates: inserts.length - imported, errors, created });
+});
+
+/**
+ * After a full re-read of one person's MinuteDock entries, remove the open (unbilled) imported
+ * entries in months after MD_LAST_INVOICED_MONTH that MinuteDock no longer has: they were deleted there.
+ */
+importRoutes.post('/import/minutedock/prune', async (c) => {
+  const actor = c.get('user');
+  const body = await c.req.json<{ user: string; to: string; ids: (string | number)[] }>();
+  const who = reqStr(body.user, 'User', 200).toLowerCase();
+  const to = reqDate(String(body.to ?? ''), 'Through');
+  if (!Array.isArray(body.ids)) fail(422, 'ids must be a list');
+  const db = c.env.DB;
+  const u = await db.prepare('SELECT id FROM users WHERE lower(email) = ? OR lower(name) = ?').bind(who, who).first<{ id: number }>();
+  if (!u) return c.json({ removed: 0 });
+  const keep = new Set(body.ids.map((x) => `md:${x}`));
+  const from = `${MD_LAST_INVOICED_MONTH}-31`;
+  const { results } = await db
+    .prepare(
+      `SELECT id, import_key FROM time_entries
+        WHERE source = 'minutedock' AND user_id = ? AND work_date > ? AND work_date <= ?
+          AND status = 'open' AND invoice_id IS NULL AND import_key LIKE 'md:%'`,
+    )
+    .bind(u.id, from, to)
+    .all<{ id: number; import_key: string }>();
+  const gone = results.filter((r) => !keep.has(r.import_key)).map((r) => r.id);
+  for (let i = 0; i < gone.length; i += 50) {
+    const chunk = gone.slice(i, i + 50);
+    await db.prepare(`DELETE FROM time_entries WHERE id IN (${chunk.map(() => '?').join(',')})`).bind(...chunk).run();
+  }
+  if (gone.length) await audit(db, actor.id, 'prune', 'minutedock', String(u.id), null, { removed: gone.length, ids: gone.slice(0, 200) });
+  return c.json({ removed: gone.length });
 });
 
 /** MinuteDock task names and the work type each is assigned to. */

@@ -269,9 +269,11 @@ function MinuteDockApiImport({ onDone }: { onDone: () => void }) {
 
       let imported = 0;
       let already = 0;
+      let removed = 0;
       for (const person of l.users) {
         let offset = 0;
         let read = 0;
+        const seen: string[] = [];
         const mark = log.length;
         for (;;) {
           say(`Reading ${person.name}'s time entries${offset ? ` ${(offset + 1).toLocaleString()} onward` : ''}...`);
@@ -297,14 +299,18 @@ function MinuteDockApiImport({ onDone }: { onDone: () => void }) {
             already += res.duplicates;
             problems.push(...res.errors.map((e) => { const r = rows[i + e.row]; return `${r.date} ${r.user} ${r.client}: ${e.message}`; }));
           }
+          seen.push(...page.entries.map((e) => e.id));
           read += page.received;
           offset += page.received;
           if (page.done || page.received === 0) break;
         }
+        // Entries deleted in MinuteDock since the last import go too (unbilled months only).
+        const pr = await api.post<{ removed: number }>('/import/minutedock/prune', { user: person.email || person.name, to: through, ids: seen });
+        removed += pr.removed;
         log.length = mark;
-        say(`${person.name}: ${read.toLocaleString()} entries in MinuteDock.`);
+        say(`${person.name}: ${read.toLocaleString()} entries in MinuteDock${pr.removed ? `, ${pr.removed} deleted there and removed here` : ''}.`);
       }
-      say(`Time entries: ${imported.toLocaleString()} imported, ${already.toLocaleString()} were already here${problems.length ? `, ${problems.length} skipped` : ''}.`);
+      say(`Time entries: ${imported.toLocaleString()} added or updated, ${already.toLocaleString()} unchanged${removed ? `, ${removed} removed` : ''}${problems.length ? `, ${problems.length} skipped` : ''}.`);
       const rates = await api.post<{ added: number }>('/import/minutedock-api/rates', {});
       say(`Bill rates: added ${rates.added} (each person's latest rate per client). Rates you had already entered were left alone.`);
       say('Done. Next: assign MinuteDock tasks to work types below, then check People and Clients.');
@@ -318,7 +324,7 @@ function MinuteDockApiImport({ onDone }: { onDone: () => void }) {
       <div className="space-y-3 text-sm text-stone-700">
         <p>
           Brings across people, clients, projects (as engagements), tasks, every time entry, and each person's bill rate per client.
-          Running it again later only adds entries that are new. Pay rates aren't in MinuteDock, so set those on People.
+          Running it again later adds new entries and brings across edits and deletions made in MinuteDock to time that hasn't been billed yet. Pay rates aren't in MinuteDock, so set those on People.
         </p>
         <ol className="list-decimal space-y-1 pl-5">
           <li>In MinuteDock, open your profile, then Manage Access Tokens, and click Create Token.</li>
