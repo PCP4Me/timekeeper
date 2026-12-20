@@ -53,7 +53,11 @@ async function tokenRequest(env: Env, body: Record<string, string>) {
     },
     body: new URLSearchParams(body),
   });
-  if (!res.ok) throw new Error(`QuickBooks token request failed (${res.status}): ${await res.text()}`);
+  if (!res.ok) {
+    const tid = res.headers.get('intuit_tid');
+    console.error('[qbo] token', res.status, 'intuit_tid', tid);
+    throw new Error(`QuickBooks token request failed (${res.status}): ${await res.text()}${tid ? ` (intuit_tid ${tid})` : ''}`);
+  }
   return (await res.json()) as {
     access_token: string;
     refresh_token: string;
@@ -120,7 +124,9 @@ async function qboFetch<T>(env: Env, path: string, init: RequestInit = {}): Prom
     } catch {
       // keep raw text
     }
-    throw new Error(`QuickBooks error (${res.status}): ${message}`);
+    const tid = res.headers.get('intuit_tid');
+    console.error('[qbo]', res.status, path, 'intuit_tid', tid);
+    throw new Error(`QuickBooks error (${res.status}): ${message}${tid ? ` (intuit_tid ${tid})` : ''}`);
   }
   return JSON.parse(text) as T;
 }
@@ -202,7 +208,11 @@ export async function attachFile(
     body: form,
   });
   const text = await res.text();
-  if (!res.ok) throw new Error(`QuickBooks attachment error (${res.status}): ${text.slice(0, 300)}`);
+  if (!res.ok) {
+    const tid = res.headers.get('intuit_tid');
+    console.error('[qbo] upload', res.status, 'intuit_tid', tid);
+    throw new Error(`QuickBooks attachment error (${res.status}): ${text.slice(0, 300)}${tid ? ` (intuit_tid ${tid})` : ''}`);
+  }
   const out = JSON.parse(text) as { AttachableResponse?: { Attachable?: { Id: string }; Fault?: { Error?: { Message: string }[] } }[] };
   const first = out.AttachableResponse?.[0];
   if (first?.Fault) throw new Error(`QuickBooks attachment error: ${first.Fault.Error?.map((e) => e.Message).join('; ')}`);
