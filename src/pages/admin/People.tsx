@@ -76,6 +76,11 @@ export default function People() {
                     {u.bills_as && <div className="text-xs text-stone-500">Bills as {u.bills_as}</div>}
                     <div className="text-xs text-stone-500">{u.email}</div>
                     {u.id !== me.user.id && u.active ? <a className="text-xs text-brand-700 hover:underline" href={`#/track?as=${u.id}`} target="_blank" rel="noreferrer">View as {u.name.split(' ')[0]} ↗</a> : null}
+                    {u.id !== me.user.id && u.active && u.reminders_enabled ? (
+                      <button className="block text-xs text-brand-700 hover:underline" title="Emails them a sample reminder built from their own calendar and hours for the last 7 days" onClick={() => run(async () => {
+                        await api.post(`/admin/test-reminder?user=${u.id}`, {});
+                      }, `Sample reminder sent to ${u.email}`)}>Send sample reminder</button>
+                    ) : null}
                     <button className="text-xs text-stone-600 hover:underline" onClick={() => setRoleFor(u)}>
                       {role?.role_name ? <>Role: <span className="font-medium">{role.role_name}</span></> : <span className="text-brand-700">+ Set role</span>}
                       {nextRole ? `, ${nextRole.role_name ?? 'no role'}${fromLabel(nextRole.effective_from)}` : ''}

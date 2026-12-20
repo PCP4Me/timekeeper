@@ -126,13 +126,13 @@ function ExpenseForm({ editing, onDone }: { editing: Expense | null; onDone: () 
         ) : (
           <Field label="Amount ($)"><Input inputMode="decimal" value={amount} placeholder="0.00" onChange={(e) => setAmount(e.target.value)} /></Field>
         )}
-        <Field label="Receipt" hint={editing?.receipt_name ? `Current: ${editing.receipt_name}` : 'Photo or PDF, up to 10 MB'}>
+        <Field label="Receipt" help="Attach a photo or PDF of the receipt. On a phone you can take the picture right here. Receipts go to QuickBooks with the client invoice." hint={editing?.receipt_name ? `Current: ${editing.receipt_name}` : 'Photo or PDF, up to 10 MB'}>
           <Input type="file" accept="image/*,application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
         </Field>
         <Field label="Notes" className="lg:col-span-2"><Textarea rows={1} value={notes} placeholder="e.g. Round trip to Queens for kickoff" onChange={(e) => setNotes(e.target.value)} /></Field>
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <Checkbox label="Bill this expense to the client" checked={rebillable} onChange={setRebillable} />
+        <Checkbox label="Bill this expense to the client (it shows on their invoice)" checked={rebillable} onChange={setRebillable} />
         <Button variant="primary" disabled={!valid} busy={busy} onClick={save}>{editing ? 'Save changes' : 'Save expense'}</Button>
       </div>
     </Card>

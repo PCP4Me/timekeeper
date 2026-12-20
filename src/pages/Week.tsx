@@ -8,7 +8,7 @@ import { api, qs } from '../api';
 import { useApp } from '../state';
 import type { Combo, DayStatus, Entry } from '../types';
 import { EntryPicker, emptyPick, pickComplete, type Pick } from '../components/EntryPicker';
-import { Badge, Button, Card, ErrorNote, Field, Input, Modal, Spinner, Textarea, cx, useAction, useLoad } from '../components/ui';
+import { Badge, Button, Card, ErrorNote, Field, Help, Input, Modal, Spinner, Textarea, cx, useAction, useLoad } from '../components/ui';
 import { addDays, decHours, hm, mondayOf, niceDate, parseHours } from '../format';
 import { EditEntryModal } from './Track';
 
@@ -78,7 +78,7 @@ export default function Week() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <h1 className="mr-2 text-lg font-semibold">Week of {niceDate(start)}</h1>
+        <h1 className="mr-2 text-lg font-semibold">Week of {niceDate(start)}<Help text="One row per client and task. Type hours into a day's box (1.5 or 1:30) and they save on their own. Use Add a row for a new client or task. A lock means the day can no longer be changed; hover it to see why. An amber dot means an entry has no notes yet." /></h1>
         <Button size="sm" aria-label="Previous week" onClick={() => setStart(addDays(start, -7))}>‹ Prev</Button>
         <Button size="sm" disabled={start === thisWeek} onClick={() => setStart(thisWeek)}>This week</Button>
         <Button size="sm" aria-label="Next week" disabled={start >= thisWeek} onClick={() => setStart(addDays(start, 7))}>Next ›</Button>

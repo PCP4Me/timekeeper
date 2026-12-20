@@ -18,7 +18,7 @@ import { exitViewAs } from './api';
 const MAIN_NAV = [
   ['/track', 'Track', false],
   ['/week', 'Week', false],
-  ['/reports', 'Reports', false],
+  ['/reports', 'Reports', true],
   ['/bill', 'My bill', false],
   ['/dashboard', 'Dashboard', true],
   ['/team', 'Team', true],
@@ -37,7 +37,7 @@ function Shell() {
   const { me, isAdmin } = useApp();
   const { path } = useRoute();
   const page = (() => {
-    if (!isAdmin && !['/track', '/week', '/reports', '/bill'].includes(path)) return <Track />;
+    if (!isAdmin && !['/track', '/week', '/bill'].includes(path)) return <Track />;
     switch (path) {
       case '/week': return <Week />;
       case '/reports': return <Reports />;

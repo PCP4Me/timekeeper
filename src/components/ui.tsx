@@ -28,12 +28,35 @@ export function Button({ variant = 'secondary', size = 'md', className, busy, ch
   );
 }
 
-export function Card({ title, actions, children, className }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
+/** A small "?" that explains a field or section on hover (or tap). */
+export function Help({ text, className }: { text: ReactNode; className?: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className={cx('group relative inline-flex align-middle normal-case tracking-normal', className)}>
+      <button
+        type="button"
+        aria-label="Help"
+        className="ml-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-stone-300 text-[10px] font-semibold leading-none text-stone-500 hover:border-brand-600 hover:text-brand-700"
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen(!open); }}
+        onBlur={() => setOpen(false)}
+      >?</button>
+      <span
+        role="tooltip"
+        className={cx(
+          'pointer-events-none absolute left-1/2 top-5 z-30 w-64 -translate-x-1/2 rounded-md bg-stone-800 px-3 py-2 text-xs font-normal leading-snug text-white shadow-lg',
+          open ? 'block' : 'hidden group-hover:block',
+        )}
+      >{text}</span>
+    </span>
+  );
+}
+
+export function Card({ title, help, actions, children, className }: { title?: ReactNode; help?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={cx('rounded-lg border border-stone-200 bg-white shadow-sm', className)}>
       {(title || actions) && (
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 px-4 py-3">
-          {title && <h2 className="text-sm font-semibold text-stone-800">{title}</h2>}
+          {title && <h2 className="text-sm font-semibold text-stone-800">{title}{help && <Help text={help} />}</h2>}
           {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
         </header>
       )}
@@ -42,10 +65,10 @@ export function Card({ title, actions, children, className }: { title?: ReactNod
   );
 }
 
-export function Field({ label, hint, children, className }: { label: string; hint?: ReactNode; children: ReactNode; className?: string }) {
+export function Field({ label, hint, help, children, className }: { label: string; hint?: ReactNode; help?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <label className={cx('block', className)}>
-      <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-stone-500">{label}</span>
+      <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-stone-500">{label}{help && <Help text={help} />}</span>
       {children}
       {hint && <span className="mt-1 block text-xs text-stone-500">{hint}</span>}
     </label>
@@ -91,10 +114,10 @@ export function Badge({ tone = 'stone', children }: { tone?: 'stone' | 'green' |
   return <span className={cx('inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ring-transparent', tones[tone])}>{children}</span>;
 }
 
-export function Stat({ label, value, sub }: { label: string; value: ReactNode; sub?: ReactNode }) {
+export function Stat({ label, value, sub, help }: { label: string; value: ReactNode; sub?: ReactNode; help?: ReactNode }) {
   return (
     <div className="rounded-lg border border-stone-200 bg-white px-4 py-3 shadow-sm">
-      <div className="text-xs font-medium uppercase tracking-wide text-stone-500">{label}</div>
+      <div className="text-xs font-medium uppercase tracking-wide text-stone-500">{label}{help && <Help text={help} />}</div>
       <div className="tabular mt-1 text-2xl font-semibold text-stone-900">{value}</div>
       {sub && <div className="mt-0.5 text-xs text-stone-500">{sub}</div>}
     </div>

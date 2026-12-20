@@ -6,7 +6,7 @@ import { getSettings, type Settings } from '../lib/settings';
 import { audit, auditStmt } from '../lib/audit';
 import { fail, optStr, reqMonth, toInt } from '../lib/http';
 import { buildInvoices, engagementStats, type InvoiceModel } from '../lib/billing';
-import { attachFile, authorizeUrl, createInvoice, exchangeCode, getConnection, qboConfigured, qboQuery, type QboInvoiceLine } from '../lib/qbo';
+import { attachFile, authorizeUrl, createInvoice, ensureCustomer, exchangeCode, getConnection, nextInvoiceNumber, qboConfigured, qboQuery, type QboInvoiceLine } from '../lib/qbo';
 import { contractorSummary } from './reports';
 import { localToday, monthRange } from '../lib/time';
 import { qboQty } from '../lib/money';
@@ -207,7 +207,7 @@ function invoiceDate(inv: InvoiceModel, settings: Settings): string {
   return arrears ? monthRange(inv.month).to : localToday(settings.timezone);
 }
 
-async function pushOne(env: Env, inv: InvoiceModel, settings: Settings, userId: number) {
+async function pushOne(env: Env, inv: InvoiceModel, settings: Settings, userId: number, numbers: { next: number | null }) {
   if (inv.pushed) return { key: inv.key, status: 'skipped', message: `Already pushed as #${inv.pushed.qbo_doc_number ?? inv.pushed.qbo_invoice_id}` };
   if (!inv.qbo_customer_id) return { key: inv.key, status: 'error', message: 'Link this client to a QuickBooks customer first' };
   if (inv.total_cents <= 0) return { key: inv.key, status: 'skipped', message: 'Nothing billable' };
@@ -215,7 +215,9 @@ async function pushOne(env: Env, inv: InvoiceModel, settings: Settings, userId: 
     const { lines, problems } = qboLines(inv, settings);
     if (problems.length) return { key: inv.key, status: 'error', message: problems.join('. ') };
     const privateNote = `Timekeeper ${inv.month}${inv.engagement_id ? ` engagement ${inv.engagement_id}` : ''}`;
-    const created = await createInvoice(env, inv.qbo_customer_id, invoiceDate(inv, settings), lines, privateNote, inv.memo);
+    if (numbers.next === null) numbers.next = await nextInvoiceNumber(env);
+    const created = await createInvoice(env, inv.qbo_customer_id, invoiceDate(inv, settings), lines, privateNote, inv.memo, String(numbers.next));
+    numbers.next += 1;
     const row = await env.DB
       .prepare(
         `INSERT INTO invoices (client_id, engagement_id, month, total_cents, qbo_invoice_id, qbo_doc_number, pushed_by)
@@ -276,11 +278,44 @@ monthEndRoutes.post('/monthend/:month/push', async (c) => {
   const all = await buildInvoices(c.env.DB, month);
   const targets = body.keys?.length ? all.filter((i) => body.keys!.includes(i.key)) : all;
   const results = [];
-  for (const inv of targets) results.push(await pushOne(c.env, inv, settings, actor.id));
+  const numbers = { next: null as number | null };
+  for (const inv of targets) results.push(await pushOne(c.env, inv, settings, actor.id, numbers));
   return c.json({ results });
 });
 
 // ------------------------------------------------------------------ QuickBooks connection & mapping
+
+/**
+ * One small invoice to a "Timekeeper Test" customer, numbered TK-TEST so the real number
+ * sequence has no gap, with a small text file attached to prove receipts come across.
+ * Marc looks at it in QuickBooks and deletes it.
+ */
+monthEndRoutes.post('/qbo/test-invoice', requireAdmin, async (c) => {
+  const settings = await getSettings(c.env.DB);
+  const item = settings.qbo_default_item_id;
+  if (!item) fail(409, 'Pick the Item for hours in Settings first');
+  try {
+    const customerId = await ensureCustomer(c.env, 'Timekeeper Test');
+    const next = await nextInvoiceNumber(c.env);
+    const today = localToday(settings.timezone);
+    const created = await createInvoice(c.env, customerId, today, [{
+      DetailType: 'SalesItemLineDetail',
+      Description: `${today} — Timekeeper — Test line. Delete this invoice. (Real invoices will start at #${next}.)`,
+      Amount: 1,
+      SalesItemLineDetail: { ItemRef: { value: item! }, Qty: 0.1, UnitPrice: 10, ServiceDate: today },
+    }], 'Timekeeper test invoice', settings.invoice_customer_memo, 'TK-TEST');
+    const bytes = new TextEncoder().encode('Timekeeper test receipt. If you can read this in QuickBooks, receipts come across.\n');
+    let attached = true;
+    try { await attachFile(c.env, { type: 'Invoice', id: created.Id }, 'timekeeper-test-receipt.txt', 'text/plain', bytes.buffer as ArrayBuffer); } catch (err) {
+      attached = false;
+      console.error('[qbo test attach]', (err as Error).message);
+    }
+    await audit(c.env.DB, c.get('user').id, 'test_invoice', 'quickbooks', created.Id, null, { doc: created.DocNumber });
+    return c.json({ ok: true, id: created.Id, doc_number: created.DocNumber, total: created.TotalAmt, attached, next_number: next });
+  } catch (err) {
+    fail(502, (err as Error).message);
+  }
+});
 
 monthEndRoutes.get('/qbo/connect', requireAdmin, async (c) => {
   if (!qboConfigured(c.env)) fail(409, 'Set the QBO_CLIENT_ID and QBO_CLIENT_SECRET secrets first');

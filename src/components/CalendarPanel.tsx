@@ -97,7 +97,7 @@ export function CalendarPanel({ refresh, onLogged }: { refresh: number; onLogged
   }
 
   return (
-    <Card title="Outlook meetings" actions={dayNav}>
+    <Card title="Outlook meetings" help="Your Outlook meetings for the day. Click Log on one to turn it into a time entry; the client is guessed from attendees' email domains and the task starts on Meeting(s)." actions={dayNav}>
       {body}
       {open && <LogMeetingModal event={open} onClose={() => setOpen(null)} onSaved={() => { setOpen(null); reload(); onLogged(); }} />}
     </Card>

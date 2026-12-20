@@ -68,7 +68,14 @@ app.post('/admin/run-jobs', requireAdmin, async (c) => {
 
 /** Send the signed-in admin a sample of the weekly reminder, with their own calendar numbers. */
 app.post('/admin/test-reminder', requireAdmin, async (c) => {
-  const u = c.get('user');
+  // Admins can send the sample to themselves, or to one team member (?user=ID) to see it as they would.
+  let u: { id: number; email: string; name: string } = c.get('user');
+  const target = Number(c.req.query('user') ?? 0);
+  if (target) {
+    const row = await c.env.DB.prepare('SELECT id, email, name FROM users WHERE id = ? AND active = 1').bind(target).first<{ id: number; email: string; name: string }>();
+    if (!row) return c.json({ error: 'That person is not active' }, 404);
+    u = row;
+  }
   try {
     return c.json({ ok: true, to: u.email, ...(await sendTestReminder(c.env, u)) });
   } catch (err) {

@@ -1,10 +1,11 @@
 /** Admin: entry rules, reminders, alerts, mileage, QuickBooks connection, audit log. */
 import { Fragment, useEffect, useState } from 'react';
 import { api } from '../../api';
+import { money } from '../../format';
 import { Badge, Button, Card, Checkbox, ErrorNote, Field, Input, Select, Spinner, Table, Textarea, useAction, useLoad } from '../../components/ui';
 
 interface SettingsData {
-  timezone: string; entry_window_days: number; late_after_days: number; reminder_time: string; reminders_enabled: boolean;
+  timezone: string; entry_window_days: number; late_after_days: number; reminder_time: string; reminders_enabled: boolean; reminders_paused_until: string;
   long_timer_hours: number; alert_thresholds: number[]; alert_recipients: string[]; pace_alerts_enabled: boolean;
   auto_close_months: boolean; mileage_rate_cents: number; owner_time_counts_as_cost: boolean;
   qbo_default_item_id: string | null; qbo_default_item_name: string | null; qbo_expense_item_id: string | null; qbo_expense_item_name: string | null;
@@ -50,6 +51,7 @@ export default function Settings() {
   const [recipients, setRecipients] = useState('');
   const [thresholds, setThresholds] = useState('');
   const { busy, run } = useAction();
+  const [testInv, setTestInv] = useState<{ doc_number: string; total: number; attached: boolean; next_number: number } | null>(null);
 
   useEffect(() => {
     if (!data) return;
@@ -97,6 +99,7 @@ export default function Settings() {
               <div className="space-y-3 rounded-md border border-stone-200 p-3">
                 <div className="flex flex-wrap items-end gap-3">
                   <Field label="Send at"><Input type="time" value={s.reminder_time} onChange={(e) => set({ reminder_time: e.target.value })} /></Field>
+                  <Field label="Paused until" hint="No reminders before this date. Blank = not paused."><Input type="date" value={s.reminders_paused_until} onChange={(e) => set({ reminders_paused_until: e.target.value })} /></Field>
                   <div>
                     <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-stone-500">On</span>
                     <DayPicker value={s.reminder_days} onChange={(d) => set({ reminder_days: d })} />
@@ -149,10 +152,19 @@ export default function Settings() {
                 </Select>
               </Field>
             </div>
-            <Field label="Default message on invoices" hint="Printed on every invoice. Erin can change it per invoice during month-end review.">
+            <Field label="Default message on invoices" help="QuickBooks' 'Message on invoice' box, printed under the lines where the client reads it, e.g. Thank you for your business." hint="Printed on every invoice. Erin can change it per invoice during month-end review.">
               <Textarea rows={2} value={s.invoice_customer_memo} onChange={(e) => set({ invoice_customer_memo: e.target.value })} />
             </Field>
-            <div className="flex gap-2">
+            {testInv && (
+              <p className="rounded-md bg-green-50 p-2 text-sm text-green-900">
+                Test invoice {testInv.doc_number} for {money(Math.round(testInv.total * 100))} is in QuickBooks under the customer "Timekeeper Test"{testInv.attached ? ', with a test receipt attached' : ' (the test receipt did not attach)'}.
+                Real invoices will start at #{testInv.next_number}. Look it over in QuickBooks, then delete it there.
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" busy={busy} disabled={!s.qbo_default_item_id} title="Creates one $1.00 invoice numbered TK-TEST for a customer named Timekeeper Test, with a test receipt attached" onClick={() => run(async () => {
+                setTestInv(await api.post<{ doc_number: string; total: number; attached: boolean; next_number: number }>('/qbo/test-invoice', {}));
+              }, 'Test invoice created')}>Send a test invoice</Button>
               <a href="/api/qbo/connect"><Button size="sm">Reconnect</Button></a>
               <Button size="sm" variant="danger" onClick={() => confirm('Disconnect QuickBooks?') && run(async () => { await api.del('/qbo/connection'); setRefresh((n) => n + 1); }, 'Disconnected')}>Disconnect</Button>
             </div>

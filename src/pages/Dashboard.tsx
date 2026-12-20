@@ -7,7 +7,7 @@ import { hm, money, monthLabel, niceDate, shiftMonth } from '../format';
 
 interface EngStat {
   engagement_id: number; engagement_name: string; client_name: string; billing_model: 'hourly' | 'fixed_fee';
-  hours: number; cost_cents: number; billed_cents: number; missing_pay_rate_minutes: number;
+  hours: number; cost_cents: number; owner_cost_cents: number; billed_cents: number; missing_pay_rate_minutes: number;
   monthly_fee_cents: number | null; target_margin_pct: number | null; ceiling_cents: number | null;
   shadow_rate_cents: number | null; shadow_hours_available: number | null; budget_hours: number | null; budget_cents: number | null;
   pct_of_limit: number | null; projected_cents: number | null; projected_pct: number | null; margin_cents: number; margin_pct: number | null;
@@ -29,6 +29,12 @@ export default function Dashboard() {
   const [data, error, , loading] = useLoad(() => api.get<{ thresholds: number[]; engagements: EngStat[] }>(`/dashboard?month=${month}`), [month]);
   const fixed = data?.engagements.filter((e) => e.billing_model === 'fixed_fee') ?? [];
   const hourly = data?.engagements.filter((e) => e.billing_model === 'hourly') ?? [];
+  const all = data?.engagements ?? [];
+  const revenue = all.reduce((t, e) => t + e.billed_cents, 0);
+  const ownerCost = all.reduce((t, e) => t + (e.owner_cost_cents ?? 0), 0);
+  const contractorCost = all.reduce((t, e) => t + e.cost_cents, 0) - ownerCost;
+  const gross = revenue - contractorCost;
+  const pct = (n: number) => (revenue ? ` (${Math.round((n / revenue) * 1000) / 10}%)` : '');
 
   return (
     <div className="space-y-5">
@@ -42,6 +48,20 @@ export default function Dashboard() {
       <ErrorNote error={error} />
       {loading && !data ? <Spinner /> : data && (
         <>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              ['Expected revenue', money(revenue), 'Hourly work at bill rates (after rounding) plus this month\'s fixed fees.'],
+              ['Contractor cost', money(contractorCost), 'What the team is owed for this month\'s time, at their pay rates.'],
+              ['Gross margin', money(gross) + pct(gross), 'Expected revenue minus contractor cost.'],
+              ['After your own time', money(gross - ownerCost) + pct(gross - ownerCost), `Gross margin less your own hours at your rate (${money(ownerCost)}).`],
+            ].map(([label, value, help]) => (
+              <div key={label} className="rounded-lg border border-stone-200 bg-white p-4" title={help}>
+                <div className="text-xs font-medium uppercase tracking-wide text-stone-500">{label}</div>
+                <div className={cx('tabular mt-1 text-xl font-semibold', value.startsWith('-') && 'text-red-700')}>{value}</div>
+                <div className="mt-1 text-xs text-stone-500">{help}</div>
+              </div>
+            ))}
+          </div>
           <Card title="Fixed-fee engagements" actions={<span className="text-xs text-stone-500">Bar: cost vs. ceiling. Grey: projected month end.</span>}>
             {!fixed.length ? <Empty>No fixed-fee engagements.</Empty> : (
               <div className="divide-y divide-stone-100">

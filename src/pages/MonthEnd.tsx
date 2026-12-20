@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useApp, useRoute } from '../state';
-import { Badge, Button, Card, Empty, ErrorNote, Input, Modal, Spinner, Table, Textarea, cx, useAction, useLoad } from '../components/ui';
+import { Badge, Button, Card, Empty, ErrorNote, Help, Input, Modal, Spinner, Table, Textarea, cx, useAction, useLoad } from '../components/ui';
 import { money, monthLabel, shiftMonth } from '../format';
 import { BILL_STATUS } from './Bill';
 
@@ -50,7 +50,7 @@ export default function MonthEnd() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <h1 className="text-lg font-semibold">Month end: {monthLabel(month)}</h1>
+          <h1 className="text-lg font-semibold">Month end: {monthLabel(month)}<Help text="Client invoices: check each client's lines, fix anything odd, then push the invoices to QuickBooks. They arrive unsent, numbered after the last QuickBooks invoice, with receipts attached. Contractor invoices: approve or send back each person's submitted bill. Close month locks everyone's time for the month." /></h1>
           {data && (data.closed ? <Badge tone="blue">Closed</Badge> : <Badge tone="green">Open</Badge>)}
         </div>
         <div className="flex flex-wrap gap-2">

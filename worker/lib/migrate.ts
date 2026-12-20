@@ -28,6 +28,8 @@ import m0015 from '../../migrations/0015_qbo_pay_history.sql';
 import m0016 from '../../migrations/0016_contractor_bills.sql';
 import m0017 from '../../migrations/0017_pay_follows_rates.sql';
 import m0018 from '../../migrations/0018_restore_erin_crystal_pay.sql';
+import m0019 from '../../migrations/0019_pause_reminders.sql';
+import m0020 from '../../migrations/0020_vicki_test_user.sql';
 
 export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0001_initial.sql', sql: m0001 },
@@ -48,6 +50,8 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0016_contractor_bills.sql', sql: m0016 },
   { name: '0017_pay_follows_rates.sql', sql: m0017 },
   { name: '0018_restore_erin_crystal_pay.sql', sql: m0018 },
+  { name: '0019_pause_reminders.sql', sql: m0019 },
+  { name: '0020_vicki_test_user.sql', sql: m0020 },
 ];
 
 const TABLE = 'd1_migrations';

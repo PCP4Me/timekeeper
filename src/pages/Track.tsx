@@ -38,10 +38,10 @@ function TimePanel() {
   return (
     <>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Today" value={summary ? hm(summary.today_minutes) : '–'} />
+        <Stat help="Time you've logged today, timer included." label="Today" value={summary ? hm(summary.today_minutes) : '–'} />
         <Stat label="This week" value={summary ? hm(summary.week_minutes) : '–'} />
         <Stat label="This month" value={summary ? hm(summary.month_minutes) : '–'} />
-        <Stat label="My pay this month" value={summary ? money(summary.month_pay_cents) : '–'} sub="Exact minutes × your rate" />
+        <Stat help="What you'll be paid for this month's time so far: your exact minutes times your rate. Expenses aren't included." label="My pay this month" value={summary ? money(summary.month_pay_cents) : '–'} sub="Exact minutes × your rate" />
       </div>
       {me.calendar_enabled || me.user.role === 'admin' ? (
         <div className="grid gap-5 lg:grid-cols-3">
@@ -51,7 +51,7 @@ function TimePanel() {
       ) : (
         <EntryForm onSaved={bump} />
       )}
-      <Card title="My time (last 30 days)">
+      <Card title="My time (last 30 days)" help="Click an entry to change it. Entries lock once they're older than the entry window, the month is closed, or the bill has gone in.">
         <ErrorNote error={listError} />
         {loading && !list ? <Spinner /> : <EntryList entries={list?.entries ?? []} onChanged={bump} />}
       </Card>
@@ -145,6 +145,7 @@ function EntryForm({ onSaved }: { onSaved: () => void }) {
   return (
     <Card
       title={timer ? 'Timer running' : 'Log time'}
+      help="Timer: pick the client and task, then Start, and Stop when you're done. Manual: enter a date and either start and end times or hours."
       actions={
         !timer && (
           <div className="inline-flex rounded-md border border-stone-300 p-0.5 text-sm">
@@ -183,7 +184,7 @@ function EntryForm({ onSaved }: { onSaved: () => void }) {
           }}
         />
 
-        <Field label="Notes" hint="Notes appear on the client's invoice, so write them for the client to read.">
+        <Field label="Notes" help="Write a short line the client will understand, e.g. Redlined Aetna amendment sections 4 to 7." hint="Notes appear on the client's invoice, so write them for the client to read.">
           <Textarea
             rows={3}
             value={notes}

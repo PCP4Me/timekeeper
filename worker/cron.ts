@@ -99,6 +99,7 @@ const shortDate = (d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('
 
 async function dailyReminders(env: Env, settings: Settings, local: ReturnType<typeof zonedParts>): Promise<void> {
   if (!settings.reminders_enabled || !graphConfigured(env)) return;
+  if (settings.reminders_paused_until && local.date < settings.reminders_paused_until) return;
   const isoDay = ((new Date(local.date + 'T00:00:00Z').getUTCDay() + 6) % 7) + 1;
   const nowMin = local.hour * 60 + local.minute;
   const from = addDays(local.date, -7);

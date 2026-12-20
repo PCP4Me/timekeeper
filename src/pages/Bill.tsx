@@ -72,14 +72,14 @@ export default function Bill() {
           )}
           <div className="grid gap-3 sm:grid-cols-4">
             <Stat label="Bills as" value={<span className="text-base">{b.bills_as}</span>} />
-            <Stat label="Hours (exact)" value={b.hours.toFixed(2)} />
+            <Stat help="Your actual minutes, not rounded. You're paid on exactly what you log." label="Hours (exact)" value={b.hours.toFixed(2)} />
             <Stat label="Time" value={money(b.pay_cents)} sub={b.expense_cents ? `+ ${money(b.expense_cents)} expenses` : undefined} />
-            <Stat label="Total due" value={money(b.total_cents)} />
+            <Stat help="Time plus reimbursable expenses. This is what Sevenya will pay you for the month." label="Total due" value={money(b.total_cents)} />
           </div>
           {b.missing_pay_rate && <ErrorNote error="Some entries have no pay rate yet, so they show $0. Marc or Erin can set it in People." />}
 
           {canSubmit && (
-            <Card title="Submit this bill">
+            <Card title="Submit this bill" help="Sends this bill to Marc and Erin and locks the month so the numbers can't change. If something's wrong they can send it back to you to fix.">
               <p className="mb-3 text-sm text-stone-600">Check the lines below. Submitting sends the bill to Marc and Erin and locks your {monthLabel(month)} entries. You're paid on your exact minutes.</p>
               <Field label="Note for Marc and Erin (optional)"><Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
               <div className="mt-3 flex justify-end"><Button variant="primary" busy={busy} onClick={submit}>{rec?.status === 'returned' ? 'Submit bill again' : 'Submit bill'}</Button></div>

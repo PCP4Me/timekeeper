@@ -79,7 +79,7 @@ export function EntryPicker({ value, onChange, disabled, compact, meeting }: { v
 
   return (
     <div className={compact ? 'grid gap-3 sm:grid-cols-2' : 'grid gap-3 sm:grid-cols-2 lg:grid-cols-4'}>
-      <Field label="Client">
+      <Field label="Client" help="Who the work is for. Only active clients show. Pick Sevenya for internal work.">
         <SearchSelect
           options={clients}
           value={value.client_id}
@@ -90,7 +90,7 @@ export function EntryPicker({ value, onChange, disabled, compact, meeting }: { v
           }}
         />
       </Field>
-      <Field label="Engagement">
+      <Field label="Engagement" help="The project or SOW under the client. If the client has only one, it's filled in for you.">
         <SearchSelect
           options={engagements}
           value={value.engagement_id}
@@ -99,7 +99,7 @@ export function EntryPicker({ value, onChange, disabled, compact, meeting }: { v
           onChange={(id) => onChange(withDefaults({ ...value, engagement_id: id, work_type_id: null, task_id: null }, catalog, meeting))}
         />
       </Field>
-      <Field label="Work type">
+      <Field label="Work type" help="Client Delivery for client work, Business Development for RFPs and proposals, Internal for admin. Starts on Client Delivery.">
         <SearchSelect
           options={workTypes}
           value={value.work_type_id}
@@ -108,7 +108,7 @@ export function EntryPicker({ value, onChange, disabled, compact, meeting }: { v
           onChange={(id) => onChange(withDefaults({ ...value, work_type_id: id, task_id: null }, catalog, meeting))}
         />
       </Field>
-      <Field label="Task">
+      <Field label="Task" help="What kind of work it was, e.g. Meeting(s) or Research. Start typing to search.">
         <SearchSelect
           options={tasks}
           value={value.task_id}

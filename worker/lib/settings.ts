@@ -9,6 +9,7 @@ export interface Settings {
   reminder_subject: string;       // {first_name}, {date} and {window_days} are filled in
   reminder_body: string;
   reminders_enabled: boolean;
+  reminders_paused_until: string; // YYYY-MM-DD; no reminders before this date. '' = not paused
   long_timer_hours: number;
   alert_thresholds: number[];     // percent of ceiling or budget
   alert_recipients: string[];     // emails for margin, pace and budget alerts
@@ -35,6 +36,7 @@ export const DEFAULT_SETTINGS: Settings = {
   reminder_body:
     "Hi {first_name}, your calendar shows {meetings} meetings ({meeting_hours} hours) from {week}, and Timekeeper has {logged_hours} hours logged for that week. Please log your time so we can keep an eye on budgets.\n\nEntries more than {window_days} days old lock automatically.",
   reminders_enabled: true,
+  reminders_paused_until: '',
   long_timer_hours: 10,
   alert_thresholds: [75, 90, 100],
   alert_recipients: [],
@@ -114,6 +116,12 @@ export function validateSettings(input: Record<string, unknown>): Partial<Settin
         const v = String(raw ?? '').trim();
         if (!v || v.length > 5000) throw new Error('The reminder message must be 1 to 5,000 characters');
         out.reminder_body = v;
+        break;
+      }
+      case 'reminders_paused_until': {
+        const v = String(raw ?? '').trim();
+        if (v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error('The pause date must be a date');
+        out.reminders_paused_until = v;
         break;
       }
       case 'invoice_customer_memo': {

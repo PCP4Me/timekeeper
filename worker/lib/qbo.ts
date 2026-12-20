@@ -146,6 +146,21 @@ export async function qboQuery<T>(env: Env, entity: string, where = ''): Promise
   }
 }
 
+/**
+ * Sevenya's QuickBooks has "custom transaction numbers" on, so invoices created through the
+ * API get no number unless we send one. Continue from the highest plain-number invoice among
+ * the most recent ones (MinuteDock's run ended at 16060).
+ */
+export async function nextInvoiceNumber(env: Env): Promise<number> {
+  const q = 'select DocNumber from Invoice orderby MetaData.CreateTime desc maxresults 200';
+  const res = await qboFetch<{ QueryResponse: { Invoice?: { DocNumber?: string }[] } }>(env, `/query?query=${encodeURIComponent(q)}`);
+  let max = 0;
+  for (const inv of res.QueryResponse.Invoice ?? []) {
+    if (inv.DocNumber && /^\d{1,9}$/.test(inv.DocNumber)) max = Math.max(max, Number(inv.DocNumber));
+  }
+  return max + 1;
+}
+
 export interface QboInvoiceLine {
   DetailType: 'SalesItemLineDetail' | 'DescriptionOnly';
   Description?: string;
@@ -166,11 +181,13 @@ export async function createInvoice(
   lines: QboInvoiceLine[],
   memo: string,
   customerMemo = '',
+  docNumber?: string,
 ): Promise<{ Id: string; DocNumber?: string; TotalAmt: number }> {
   const res = await qboFetch<{ Invoice: { Id: string; DocNumber?: string; TotalAmt: number } }>(env, '/invoice', {
     method: 'POST',
     body: JSON.stringify({
       CustomerRef: { value: customerId },
+      ...(docNumber ? { DocNumber: docNumber } : {}),
       TxnDate: txnDate,
       Line: lines,
       PrivateNote: memo,
@@ -180,6 +197,17 @@ export async function createInvoice(
     }),
   });
   return res.Invoice;
+}
+
+/** Find a customer by exact display name, creating it if missing. Used only for the test invoice. */
+export async function ensureCustomer(env: Env, displayName: string): Promise<string> {
+  const found = await qboQuery<{ Id: string }>(env, 'Customer', `DisplayName = '${displayName.replace(/'/g, "\\'")}'`);
+  if (found[0]) return found[0].Id;
+  const res = await qboFetch<{ Customer: { Id: string } }>(env, '/customer', {
+    method: 'POST',
+    body: JSON.stringify({ DisplayName: displayName, Notes: 'Created by Timekeeper for a test invoice. Safe to make inactive.' }),
+  });
+  return res.Customer.Id;
 }
 
 /**

@@ -313,6 +313,7 @@ export interface EngagementStats {
   minutes: number;
   hours: number;
   cost_cents: number;
+  owner_cost_cents: number; // part of cost_cents from admins' own time (Marc at his rate)
   billed_cents: number;
   missing_pay_rate_minutes: number;
   monthly_fee_cents: number | null;
@@ -339,7 +340,8 @@ export async function engagementStats(db: D1Database, month: string, settings: S
               e.billing_model, e.monthly_fee_cents, e.target_margin_pct, e.shadow_rate_cents, e.budget_hours, e.budget_cents,
               COALESCE(e.rounding_minutes, c.rounding_minutes) AS rounding_minutes,
               te.minutes, te.billable, te.bill_rate_cents, te.pay_rate_cents, te.bill_minutes_override,
-              CASE WHEN te.id IS NULL THEN 0 WHEN ${ownerFilter} THEN 1 ELSE 0 END AS counts_as_cost
+              CASE WHEN te.id IS NULL THEN 0 WHEN ${ownerFilter} THEN 1 ELSE 0 END AS counts_as_cost,
+              CASE WHEN u.role = 'admin' THEN 1 ELSE 0 END AS is_owner
          FROM engagements e
          JOIN clients c ON c.id = e.client_id
          LEFT JOIN time_entries te ON te.engagement_id = e.id AND te.work_date BETWEEN ? AND ?
@@ -353,7 +355,7 @@ export async function engagementStats(db: D1Database, month: string, settings: S
       billing_model: 'hourly' | 'fixed_fee'; monthly_fee_cents: number | null; target_margin_pct: number | null;
       shadow_rate_cents: number | null; budget_hours: number | null; budget_cents: number | null; rounding_minutes: number;
       minutes: number | null; billable: number | null; bill_rate_cents: number | null; pay_rate_cents: number | null;
-      bill_minutes_override: number | null; counts_as_cost: number;
+      bill_minutes_override: number | null; counts_as_cost: number; is_owner: number;
     }>();
 
   const map = new Map<number, EngagementStats>();
@@ -365,7 +367,7 @@ export async function engagementStats(db: D1Database, month: string, settings: S
         : null;
       s = {
         engagement_id: r.engagement_id, engagement_name: r.engagement_name, client_id: r.client_id, client_name: r.client_name,
-        billing_model: r.billing_model, minutes: 0, hours: 0, cost_cents: 0, billed_cents: 0, missing_pay_rate_minutes: 0,
+        billing_model: r.billing_model, minutes: 0, hours: 0, cost_cents: 0, owner_cost_cents: 0, billed_cents: 0, missing_pay_rate_minutes: 0,
         monthly_fee_cents: r.monthly_fee_cents, target_margin_pct: r.target_margin_pct, ceiling_cents: ceiling,
         shadow_rate_cents: r.shadow_rate_cents,
         shadow_hours_available: r.monthly_fee_cents && r.shadow_rate_cents ? Math.round((r.monthly_fee_cents / r.shadow_rate_cents) * 100) / 100 : null,
@@ -377,7 +379,9 @@ export async function engagementStats(db: D1Database, month: string, settings: S
     if (r.minutes === null) continue;
     s.minutes += r.minutes;
     if (r.counts_as_cost) {
-      s.cost_cents += amountCents(r.minutes, r.pay_rate_cents ?? 0);
+      const cost = amountCents(r.minutes, r.pay_rate_cents ?? 0);
+      s.cost_cents += cost;
+      if (r.is_owner) s.owner_cost_cents += cost;
       if (!r.pay_rate_cents) s.missing_pay_rate_minutes += r.minutes;
     }
     if (r.billing_model === 'hourly' && r.billable) {
