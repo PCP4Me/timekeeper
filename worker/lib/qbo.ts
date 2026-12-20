@@ -200,6 +200,29 @@ export async function createInvoice(
 }
 
 /** Find a customer by exact display name, creating it if missing. Used only for the test invoice. */
+/**
+ * Link clients that have no QuickBooks customer yet to the customer with the same display name
+ * (case-insensitive). MinuteDock's client names match QuickBooks', so this covers the import.
+ * Returns how many clients were linked. Ambiguous or missing names are left for an admin.
+ */
+export async function linkCustomersByName(env: Env): Promise<number> {
+  const db = env.DB;
+  const { results: unlinked } = await db.prepare('SELECT id, name FROM clients WHERE qbo_customer_id IS NULL').all<{ id: number; name: string }>();
+  if (!unlinked.length) return 0;
+  const customers = await qboQuery<{ Id: string; DisplayName: string }>(env, 'Customer');
+  const byName = new Map<string, { Id: string; DisplayName: string }[]>();
+  for (const cu of customers) {
+    const k = cu.DisplayName.trim().toLowerCase();
+    byName.set(k, [...(byName.get(k) ?? []), cu]);
+  }
+  const stmts = unlinked
+    .map((cl) => ({ cl, hits: byName.get(cl.name.trim().toLowerCase()) ?? [] }))
+    .filter((x) => x.hits.length === 1)
+    .map(({ cl, hits }) => db.prepare('UPDATE clients SET qbo_customer_id = ?, qbo_customer_name = ? WHERE id = ? AND qbo_customer_id IS NULL').bind(hits[0].Id, hits[0].DisplayName, cl.id));
+  if (stmts.length) await db.batch(stmts);
+  return stmts.length;
+}
+
 export async function ensureCustomer(env: Env, displayName: string): Promise<string> {
   const found = await qboQuery<{ Id: string }>(env, 'Customer', `DisplayName = '${displayName.replace(/'/g, "\\'")}'`);
   if (found[0]) return found[0].Id;

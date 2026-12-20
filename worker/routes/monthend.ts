@@ -6,7 +6,7 @@ import { getSettings, type Settings } from '../lib/settings';
 import { audit, auditStmt } from '../lib/audit';
 import { fail, optStr, reqMonth, toInt } from '../lib/http';
 import { buildInvoices, engagementStats, type InvoiceModel } from '../lib/billing';
-import { attachFile, authorizeUrl, createInvoice, ensureCustomer, exchangeCode, getConnection, nextInvoiceNumber, qboConfigured, qboQuery, type QboInvoiceLine } from '../lib/qbo';
+import { attachFile, authorizeUrl, createInvoice, ensureCustomer, linkCustomersByName, exchangeCode, getConnection, nextInvoiceNumber, qboConfigured, qboQuery, type QboInvoiceLine } from '../lib/qbo';
 import { contractorSummary } from './reports';
 import { localToday, monthRange } from '../lib/time';
 import { qboQty } from '../lib/money';
@@ -18,6 +18,8 @@ monthEndRoutes.use('/monthend/*', requireAdmin);
 monthEndRoutes.get('/monthend/:month', async (c) => {
   const month = reqMonth(c.req.param('month'));
   const settings = await getSettings(c.env.DB);
+  // Fill in missing QuickBooks customer links by name, so the list shows who still needs one.
+  if (await getConnection(c.env)) await linkCustomersByName(c.env).catch((e) => console.log(`[qbo link] ${(e as Error).message}`));
   const [invoices, stats, closed, conn] = await Promise.all([
     buildInvoices(c.env.DB, month),
     engagementStats(c.env.DB, month, settings),
@@ -275,6 +277,7 @@ monthEndRoutes.post('/monthend/:month/push', async (c) => {
   if (!(await getConnection(c.env))) fail(409, 'Connect QuickBooks under Admin > Settings first');
   const body = await c.req.json<{ keys?: string[] }>().catch(() => ({} as { keys?: string[] }));
   const settings = await getSettings(c.env.DB);
+  await linkCustomersByName(c.env);
   const all = await buildInvoices(c.env.DB, month);
   const targets = body.keys?.length ? all.filter((i) => body.keys!.includes(i.key)) : all;
   const results = [];
