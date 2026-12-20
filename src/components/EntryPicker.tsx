@@ -46,7 +46,7 @@ export function withDefaults(p: Pick, catalog: CatalogLike, meeting = false): Pi
 export function EntryPicker({ value, onChange, disabled, compact, meeting }: { value: Pick; onChange: (p: Pick) => void; disabled?: boolean; compact?: boolean; meeting?: boolean }) {
   const { catalog } = useApp();
 
-  const clients = useMemo(() => catalog.clients.filter((c) => c.active).map((c) => ({ value: c.id, label: c.name })), [catalog]);
+  const clients = useMemo(() => catalog.clients.filter((c) => c.active).sort((a, b) => Number(a.billable ?? 1) - Number(b.billable ?? 1)).map((c) => ({ value: c.id, label: c.name })), [catalog]);
 
   const engagements = useMemo(
     () =>

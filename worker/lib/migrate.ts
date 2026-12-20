@@ -31,6 +31,7 @@ import m0018 from '../../migrations/0018_restore_erin_crystal_pay.sql';
 import m0019 from '../../migrations/0019_pause_reminders.sql';
 import m0020 from '../../migrations/0020_vicki_test_user.sql';
 import m0021 from '../../migrations/0021_reminders_on_for_team.sql';
+import m0022 from '../../migrations/0022_sevenya_internal.sql';
 
 export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0001_initial.sql', sql: m0001 },
@@ -54,6 +55,7 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0019_pause_reminders.sql', sql: m0019 },
   { name: '0020_vicki_test_user.sql', sql: m0020 },
   { name: '0021_reminders_on_for_team.sql', sql: m0021 },
+  { name: '0022_sevenya_internal.sql', sql: m0022 },
 ];
 
 const TABLE = 'd1_migrations';
