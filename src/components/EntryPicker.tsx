@@ -21,6 +21,7 @@ type CatalogLike = ReturnType<typeof useApp>['catalog'];
 /**
  * Fill the obvious blanks (Marc, 2026-12-18): a client with exactly one active engagement gets
  * it; the work type starts as Client Delivery; an Outlook meeting starts as the Meeting(s) task.
+ * Internal clients get their own defaults (below).
  * Anything already chosen (or remembered for that meeting) is left alone.
  */
 export function withDefaults(p: Pick, catalog: CatalogLike, meeting = false): Pick {
@@ -32,9 +33,21 @@ export function withDefaults(p: Pick, catalog: CatalogLike, meeting = false): Pi
   if (!next.engagement_id) return next;
   const listed = catalog.engagement_work_types.filter((x) => x.engagement_id === next.engagement_id).map((x) => x.work_type_id);
   const allowed = (id: number) => !listed.length || listed.includes(id);
+  // Internal clients (Sevenya, marked non-billable): New Business is Business Development,
+  // everything else is Internal / Non-billable, and the task starts as Non-billable (Marc, 2026-12-20).
+  const client = catalog.clients.find((c) => c.id === next.client_id);
+  const internal = !!client && Number(client.billable ?? 1) === 0;
+  const byName = (name: string) => catalog.work_types.find((w) => w.active && w.name.toLowerCase() === name && allowed(w.id));
   if (!next.work_type_id) {
-    const cd = catalog.work_types.find((w) => w.active && w.name.toLowerCase() === 'client delivery' && allowed(w.id));
-    if (cd) next.work_type_id = cd.id;
+    const eng = catalog.engagements.find((e) => e.id === next.engagement_id);
+    const wt = internal
+      ? (/new business/i.test(eng?.name ?? '') ? byName('business development') : undefined) ?? byName('internal / non-billable')
+      : byName('client delivery');
+    if (wt) next.work_type_id = wt.id;
+  }
+  if (internal && next.work_type_id && !next.task_id) {
+    const nb = catalog.tasks.find((t) => t.active && t.work_type_id === next.work_type_id && t.name.toLowerCase() === 'non-billable');
+    if (nb) next.task_id = nb.id;
   }
   if (meeting && next.work_type_id && !next.task_id) {
     const m = catalog.tasks.find((t) => t.active && t.work_type_id === next.work_type_id && t.name.toLowerCase().startsWith('meeting'));
