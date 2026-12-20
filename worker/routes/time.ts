@@ -444,6 +444,7 @@ async function stopTimer(db: D1Database, user: AppUser, settings: Settings, note
   await assertCanWriteDate(db, user, user.id, workDate, settings);
   const billRate = await resolveBillRate(db, timer.engagement_id, timer.work_type_id, user.id, workDate);
   const payRate = await resolvePayRate(db, user.id, timer.engagement_id, workDate);
+  const billable = await defaultBillable(db, timer.engagement_id, timer.task_id);
   const sameDay = startLocal.date === endLocal.date;
   const longTimer = minutes > settings.long_timer_hours * 60 ? 1 : 0;
 
@@ -452,10 +453,10 @@ async function stopTimer(db: D1Database, user: AppUser, settings: Settings, note
       .prepare(
         `INSERT INTO time_entries (user_id, work_date, engagement_id, work_type_id, task_id, start_time, end_time, minutes, notes,
                                    billable, bill_rate_cents, pay_rate_cents, is_late, from_timer, long_timer)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0, 1, ?) RETURNING *`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?) RETURNING *`,
       )
       .bind(user.id, workDate, timer.engagement_id, timer.work_type_id, timer.task_id,
-        sameDay ? startLocal.time : null, sameDay ? endLocal.time : null, minutes, notes, billRate, payRate, longTimer),
+        sameDay ? startLocal.time : null, sameDay ? endLocal.time : null, minutes, notes, billable, billRate, payRate, longTimer),
     db.prepare('DELETE FROM timers WHERE user_id = ?').bind(user.id),
   ]);
   const entry = (entryRes.results as EntryRecord[])[0];
