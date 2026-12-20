@@ -36,7 +36,7 @@ export function Help({ text, className }: { text: ReactNode; className?: string 
       <button
         type="button"
         aria-label="Help"
-        className="ml-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-stone-300 text-[10px] font-semibold leading-none text-stone-500 hover:border-brand-600 hover:text-brand-700"
+        className="ml-1.5 inline-flex h-[18px] w-[18px] cursor-help items-center justify-center rounded-full border border-brand-600 bg-brand-100 text-[11px] font-bold leading-none text-brand-700 hover:bg-brand-600 hover:text-white"
         onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen(!open); }}
         onBlur={() => setOpen(false)}
       >?</button>
