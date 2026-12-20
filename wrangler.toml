@@ -51,7 +51,7 @@ APP_URL = "https://time.sevenya.com"
 # Mailbox that sends reminders and alerts through Microsoft Graph.
 MAIL_FROM = "timesheets@sevenya.com"
 # "sandbox" while testing, "production" when connected to the real company file.
-QBO_ENVIRONMENT = "sandbox"
+QBO_ENVIRONMENT = "production"
 
 # Secrets (set with `npx wrangler secret put NAME`, never committed):
 #   GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_CLIENT_SECRET
