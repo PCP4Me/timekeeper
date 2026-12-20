@@ -37,10 +37,11 @@ export default function Bill() {
   const rec = data?.record ?? null;
   const canSubmit = mine && data && (!rec || rec.status === 'returned') && (data.bill.time.length > 0 || data.bill.expenses.length > 0) && month <= me.today.slice(0, 7);
 
-  const submit = () => {
+  const submit = (test = false) => {
     if (!data) return;
-    if (!confirm(`Submit your ${monthLabel(month)} bill for ${money(data.bill.total_cents)}? Marc and Erin get it by email, and your ${monthLabel(month)} time locks until they review it.`)) return;
-    run(async () => { await api.post(`/bills/${month}/submit`, { note }); setNote(''); setRefresh((n) => n + 1); }, 'Bill submitted');
+    const who = test ? 'Only you get the email' : 'Marc and Erin get it by email';
+    if (!confirm(`${test ? 'Test: submit' : 'Submit'} your ${monthLabel(month)} bill for ${money(data.bill.total_cents)}? ${who}, and your ${monthLabel(month)} time locks until it's approved or sent back.`)) return;
+    run(async () => { await api.post(`/bills/${month}/submit`, { note, test }); setNote(''); setRefresh((n) => n + 1); }, test ? 'Test bill submitted (emailed only you)' : 'Bill submitted');
   };
 
   const b = data?.bill;
@@ -82,7 +83,7 @@ export default function Bill() {
             <Card title="Submit this bill" help="Sends this bill to Marc and Erin and locks the month so the numbers can't change. If something's wrong they can send it back to you to fix.">
               <p className="mb-3 text-sm text-stone-600">Check the lines below. Submitting sends the bill to Marc and Erin and locks your {monthLabel(month)} entries. You're paid on your exact minutes.</p>
               <Field label="Note for Marc and Erin (optional)"><Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
-              <div className="mt-3 flex justify-end"><Button variant="primary" busy={busy} onClick={submit}>{rec?.status === 'returned' ? 'Submit bill again' : 'Submit bill'}</Button></div>
+              <div className="mt-3 flex justify-end gap-2">{me.user.role === 'admin' && <Button busy={busy} onClick={() => submit(true)}>Test submit (email only me)</Button>}<Button variant="primary" busy={busy} onClick={() => submit()}>{rec?.status === 'returned' ? 'Submit bill again' : 'Submit bill'}</Button></div>
             </Card>
           )}
 

@@ -176,8 +176,10 @@ billRoutes.post('/bills/:month/submit', async (c) => {
     .bind(me.id, month, bill.bills_as, bill.minutes, bill.pay_cents, bill.expense_cents, bill.total_cents, JSON.stringify(bill), note, at)
     .run();
   await audit(c.env.DB, me.id, 'submit', 'contractor_bill', `${me.id}:${month}`, null, { minutes: bill.minutes, total_cents: bill.total_cents });
-  const status = await notify(c.env, `bill:${me.id}:${month}:${at}`, await adminEmails(c.env.DB),
-    `Bill from ${bill.bills_as}: ${monthName(month)}, ${usd(bill.total_cents)}`, billEmailHtml(bill, note, c.env.APP_URL));
+  // Admins can run a test submit that emails only themselves (Marc, 2026-12-20).
+  const test = body.test === true && me.role === 'admin';
+  const status = await notify(c.env, `bill:${me.id}:${month}:${at}`, test ? [me.email] : await adminEmails(c.env.DB),
+    `${test ? '[Test] ' : ''}Bill from ${bill.bills_as}: ${monthName(month)}, ${usd(bill.total_cents)}`, billEmailHtml(bill, note, c.env.APP_URL));
   return c.json({ ok: true, emailed: status });
 });
 
