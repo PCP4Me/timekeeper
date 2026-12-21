@@ -43,6 +43,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     data = null;
   }
   if (!res.ok) {
+    // Cloudflare's firewall answers with an HTML "you have been blocked" page.
+    if (!data && res.status === 403 && /have been blocked/i.test(text)) {
+      throw new ApiError("Cloudflare's firewall blocked this request, so it was not saved. What you typed here is kept. Tell Marc what you were saving so the rule can be fixed.", 403);
+    }
     // Cloudflare Access returns an HTML login page when the session has expired.
     if (res.status === 401 || (!data && res.status === 403)) {
       throw new ApiError('Your sign-in expired, so this was not saved. Open time.sevenya.com in a new tab and sign in, then come back to this tab and press Save again. What you typed here is kept.', res.status);
