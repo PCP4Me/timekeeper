@@ -52,8 +52,22 @@ async function readBody(req: Request): Promise<{ fields: Record<string, unknown>
     const fields: Record<string, unknown> = {};
     let file: File | null = null;
     for (const [k, v] of form.entries()) {
+      if (k === 'receipt_b64') continue;
       if (typeof v === 'string') fields[k] = v;
       else if (k === 'receipt' && (v as File).size > 0) file = v as File;
+    }
+    // The app sends receipts base64-encoded: Cloudflare's WAF blocks raw binary
+    // inside multipart bodies (it returned an HTML 403 for real PDFs).
+    const b64 = form.get('receipt_b64');
+    if (!file && typeof b64 === 'string' && b64.length > 0) {
+      if (b64.length > Math.ceil(MAX_RECEIPT_BYTES / 3) * 4 + 4) fail(422, 'Receipts must be under 10 MB');
+      let bin: string;
+      try { bin = atob(b64); } catch { fail(422, 'The receipt file could not be read. Please attach it again.'); }
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const name = String(form.get('receipt_name') ?? 'receipt');
+      const type = String(form.get('receipt_type') ?? '');
+      file = new File([bytes], name, { type });
     }
     return { fields, file };
   }

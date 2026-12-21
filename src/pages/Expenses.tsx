@@ -99,7 +99,12 @@ function ExpenseForm({ editing, onDone }: { editing: Expense | null; onDone: () 
       else form.set('amount', amount);
       form.set('notes', notes);
       form.set('rebillable', String(rebillable));
-      if (file) form.set('receipt', file);
+      if (file) {
+        // Sent as base64 text: Cloudflare's firewall blocks raw binary uploads.
+        form.set('receipt_b64', await fileToBase64(file));
+        form.set('receipt_name', file.name);
+        form.set('receipt_type', receiptType(file));
+      }
       if (editing) await api.patch(`/expenses/${editing.id}`, form);
       else await api.post('/expenses', form);
       onDone();
@@ -137,4 +142,19 @@ function ExpenseForm({ editing, onDone }: { editing: Expense | null; onDone: () 
       </div>
     </Card>
   );
+}
+
+async function fileToBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** Some browsers leave the type blank (HEIC on Macs); fill it in from the name. */
+function receiptType(file: File): string {
+  if (file.type) return file.type;
+  const ext = file.name.split('.').pop()?.toLowerCase();
+  const byExt: Record<string, string> = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic', webp: 'image/webp' };
+  return byExt[ext ?? ''] ?? '';
 }
