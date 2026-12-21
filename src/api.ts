@@ -39,9 +39,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (!res.ok) {
     // Cloudflare Access returns an HTML login page when the session has expired.
     if (res.status === 401 || (!data && res.status === 403)) {
-      // Signing in again in a new tab keeps whatever is typed on this page.
-      window.open('/', '_blank');
-      throw new ApiError('Your sign-in expired. A new tab opened for you to sign in again. Then come back to this tab and press Save again. Nothing you typed here is lost.', res.status);
+      throw new ApiError('Your sign-in expired, so this was not saved. Open time.sevenya.com in a new tab and sign in, then come back to this tab and press Save again. What you typed here is kept.', res.status);
     }
     throw new ApiError((data as { error?: string } | null)?.error ?? `Request failed (${res.status})`, res.status);
   }
