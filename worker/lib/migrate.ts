@@ -33,6 +33,7 @@ import m0020 from '../../migrations/0020_vicki_test_user.sql';
 import m0021 from '../../migrations/0021_reminders_on_for_team.sql';
 import m0022 from '../../migrations/0022_sevenya_internal.sql';
 import m0023 from '../../migrations/0023_bd_nonbillable_task.sql';
+import m0024 from '../../migrations/0024_reminders_pause_jan11.sql';
 
 export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0001_initial.sql', sql: m0001 },
@@ -58,6 +59,7 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0021_reminders_on_for_team.sql', sql: m0021 },
   { name: '0022_sevenya_internal.sql', sql: m0022 },
   { name: '0023_bd_nonbillable_task.sql', sql: m0023 },
+  { name: '0024_reminders_pause_jan11.sql', sql: m0024 },
 ];
 
 const TABLE = 'd1_migrations';
