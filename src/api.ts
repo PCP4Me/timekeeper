@@ -28,7 +28,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     init.body = JSON.stringify(body);
     (init.headers as Record<string, string>)['content-type'] = 'application/json';
   }
-  const res = await fetch(`/api${path}`, init);
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, init);
+  } catch {
+    // An expired Cloudflare sign-in redirects the request to the login page, which the browser blocks.
+    throw new ApiError('This was not saved: the connection dropped or your sign-in expired. Open time.sevenya.com in a new tab to check you are signed in, then come back to this tab and try again. What you typed here is kept.', 0);
+  }
   const text = await res.text();
   let data: unknown = null;
   try {
